@@ -1,0 +1,8 @@
+# ARGUS configuration example.
+# Copy to argus.toml and override with environment variables in deployment.
+# Secrets must never be stored in this file.
+
+data_dir = "/var/lib/argus"
+max_sample_bytes = 104857600 # 100 MiB
+analysis_duration_seconds = 120
+max_concurrent_vms = 1

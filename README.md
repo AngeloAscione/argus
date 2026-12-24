@@ -1,0 +1,238 @@
+# ARGUS
+
+**Dynamic Malware Behavior Analysis Sandbox** — riscrittura Rust del progetto di tesi.
+
+[![Status](https://img.shields.io/badge/status-pre--alpha-orange.svg)](#stato-del-progetto)
+[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](CHANGELOG.md)
+[![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](rust-toolchain.toml)
+[![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#licenza)
+
+---
+
+## Cos'è
+
+ARGUS è una sandbox self-hosted per l'**analisi dinamica del comportamento di malware Windows**. Un analista o un sistema automatizzato invia un campione sospetto; ARGUS lo esegue in una macchina virtuale Windows isolata e monouso, raccoglie telemetria da più livelli e produce artefatti pronti per la threat intelligence.
+
+Il progetto nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.A. 2024/2025), *"ARGUS: A Dynamic Malware Behavior Analysis Sandbox"*. Il prototipo Python originale è conservato in `../legacy/` come riferimento storico e **non** fa parte del nuovo repository. Questa riscrittura punta a trasformare il prototipo universitario in un progetto reale, sicuro, riproducibile e pubblicabile.
+
+Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di instrumentazione maturi e confinati (Sysmon, Frida, QEMU Guest Agent) insieme a un launcher/agente Rust dedicato.
+
+## Obiettivi
+
+1. **Isolamento reale:** ogni campione gira in una VM KVM/QEMU monouso creata da un overlay qcow2 con backing file read-only; utente guest non privilegiato; nessun egress verso Internet; nessuna condivisione host-guest.
+2. **Pipeline affidabile:** submission → coda persistente → provisioning → boot → trasferimento → esecuzione → raccolta → analisi → report → cleanup, con stati persistiti, timeout, cancellazione e crash recovery.
+3. **Telemetria multi-livello:** Sysmon EVTX, chiamate API Frida (frequenze e argomenti con limiti espliciti), traffico di rete PCAP.
+4. **Correlazione:** eventi normalizzati e correlati tramite `ProcessGuid`/`ParentProcessGuid`, non per substring del nome file; albero dei processi completo, inclusi i figli generati dal campione.
+5. **Threat intelligence:** report JSON versionato e limitato, eventi completi in NDJSON, manifest con SHA-256, IOC deduplicati, finding con evidenze e mapping MITRE ATT&CK, bundle STIX 2.1 valido.
+6. **Operabilità:** PostgreSQL come fonte di verità, coda in DB, worker multipli, metriche Prometheus, tracing strutturato, retention e riconciliazione degli orfani.
+7. **Riproducibilità:** Golden Image Windows costruita in modo dichiarativo, versionata e verificata; provenienza completa per ogni analisi.
+8. **Qualità:** test unitari, integrazione, golden test, CI, `cargo fmt`, `cargo clippy -D warnings`, `cargo deny`, documentazione architetturale e threat model.
+
+## Ambito
+
+### In scope
+
+- Analisi dinamica di eseguibili Windows in VM KVM/QEMU.
+- Host software e servizi in Rust (API, worker, orchestrazione, collector, analisi, report, CLI).
+- Golden Image Windows 10/11 x64 con Sysmon, Frida, QEMU Guest Agent/launcher, hardening e bait files.
+- Rete per-run isolata e modalità di egress simulato (DNS/HTTP/HTTPS finti) con cattura completa.
+- Report JSON versionato, NDJSON, PCAP, manifest e STIX 2.1.
+- API REST autenticata, UI web e CLI operativa.
+
+### Fuori scope (prima release)
+
+- Sandbox kernel-level, bare-metal, hypervisor diversi da KVM/QEMU.
+- Guest Linux/macOS/Android.
+- Classificazione ML dei campioni, decompilazione, analisi statica avanzata.
+- Multi-tenancy SaaS, orchestrazione multi-cluster.
+- Egress reale verso Internet per campioni non fidati (vietato).
+- Bypass garantito di ogni tecnica anti-VM/anti-sandbox.
+
+## Stato del progetto
+
+Versione corrente: **0.1.0** (pre-alpha, milestone **M0 — Fondazioni**).
+
+| Milestone | Contenuto | Stato |
+|---|---|---|
+| M0 | Workspace Rust, toolchain, CI, docs, ADR, versioning | Base pronta |
+| M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API skeleton | Pianificato |
+| M2 | Hypervisor QEMU/KVM, overlay, QMP/QGA, rete isolata, cleanup | Pianificato |
+| M3 | Pipeline Golden Image Windows | Pianificato |
+| M4 | Analisi E2E benigna con Sysmon e report | Pianificato |
+| M5 | Cattura rete e trace Frida dettagliate | Pianificato |
+| M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
+| M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
+
+La roadmap completa e le invarianti di sicurezza sono in [`AGENTS.md`](AGENTS.md). Le decisioni architetturali sono in [`docs/adr/`](docs/adr/).
+
+## Architettura in breve
+
+```mermaid
+flowchart LR
+  U[Client / Web UI] -->|upload campione| API[argus-api]
+  API -->|CAS atomico| CAS[(Object store)]
+  API -->|analysis QUEUED| DB[(PostgreSQL)]
+  W[argus-worker] -->|claim con lease| DB
+  W --> H[argus-hypervisor]
+  H --> Q[QEMU/KVM + overlay qcow2]
+  Q --> G[Windows Golden Image read-only]
+  W --> C[argus-collectors]
+  C --> A[argus-analysis]
+  A --> R[argus-report]
+  R --> CAS
+  R --> DB
+```
+
+- **Control plane:** `argus-api` valida, salva il campione, accoda e serve stato/report.
+- **Data plane:** `argus-worker` possiede VM, rete, collector e cleanup.
+- **Fonte di verità:** PostgreSQL; i blob stanno in un object store content-addressed.
+- **Confini:** QEMU/KVM e virtio separano guest e host; QMP/QGA/launcher sono canali controllati; ogni run ha rete e overlay dedicati.
+
+Dettagli in [`docs/architecture.md`](docs/architecture.md).
+
+## Requisiti
+
+### Sviluppo (M0)
+
+- Linux x86_64 (o macOS per lo sviluppo del solo codice host; l'E2E richiede Linux/KVM).
+- **Rust 1.100.1** — installato automaticamente da `rust-toolchain.toml` tramite `rustup`.
+- `cargo`, `rustfmt`, `clippy` (componenti del toolchain).
+- `git`.
+- `just` opzionale per i task (`just check`, `just ci`).
+- `cargo-deny` opzionale in locale; eseguito in CI.
+
+### Laboratorio per l'analisi reale (da M2)
+
+- CPU x86_64 con virtualizzazione hardware (**KVM**) e, se il laboratorio è esso stesso una VM, nested virtualization abilitata.
+- Kernel Linux con KVM, **QEMU/KVM**, `qemu-img`, `qemu-ga` guest, `tcpdump`/`dumpcap` o motore di cattura equivalente.
+- Almeno 8 GB di RAM (16 GB consigliati) e disco SSD con spazio per Golden Image, overlay e artefatti; ogni run deve avere quota esplicita.
+- **Windows 10/11 x64** ISO e driver `virtio-win` forniti separatamente dall'operatore: **non sono ridistribuiti** nel repository.
+- Tool versionati e documentati nella Golden Image: Sysmon + configurazione XML, Frida server, QEMU Guest Agent, launcher/agente Rust, configurazione di rete.
+- PostgreSQL 16+ e ambiente Linux con `nftables`/namespace/bridge per l'isolamento di rete.
+- Host dedicato: il malware va eseguito **solo** su una macchina di laboratorio isolata, mai su workstation o runner CI.
+
+### Vincoli
+
+- Nessun nuovo codice Python.
+- Nessun campione malevolo, ISO, immagine VM, PCAP/EVTX grande o segreto in Git.
+- Nessuna VM di analisi collegata a NAT/bridge con accesso a Internet.
+- Il team/operatore è responsabile della conformità legale e delle licenze dei campioni e dei software guest.
+
+## Riproducibilità
+
+ARGUS tratta la riproducibilità come requisito di progetto, non come dettaglio operativo:
+
+1. **Toolchain bloccata:** `rust-toolchain.toml` fissa Rust 1.100.1; `Cargo.lock` è versionato; le dependency policy sono verificate con `cargo-deny`.
+2. **Versione semantica unica:** tutti i crate ereditano la versione workspace (`[workspace.package] version`); le release seguono **Semantic Versioning 2.0.0** e il changelog è in [`CHANGELOG.md`](CHANGELOG.md). Vedi [`docs/versioning.md`](docs/versioning.md).
+3. **Golden Image riproducibile (M3):** build dichiarativa (Packer/autounattend/PowerShell) da ISO + driver virtio; output immutabile con manifest contenente hash dell'ISO, build Windows, versioni di QEMU/Sysmon/Frida/agente, hash della configurazione Sysmon e SHA-256 dell'immagine. L'immagine non è nel repository.
+4. **Provenienza per ogni analisi:** il report registra `analysis_id`, hash del campione, hash/ID immagine, hash della configurazione redatta, versioni dei tool/worker, timestamp UTC, modalità di rete, flag di troncamento e SHA-256 di ogni artefatto.
+5. **Artefatti immutabili:** object store content-addressed; manifest atomico; nessuna modifica dopo la finalizzazione; nessun path filesystem esposto dall'API.
+6. **Ambiente di test deterministico:** test unitari e di integrazione con fake hypervisor/collector; golden test su fixture sanificate; E2E solo su host KVM con campione benigno e immagine verificata.
+7. **Build riproducibili:** build CI con toolchain pinned e `Cargo.lock`; in release verranno aggiunti SBOM e build container con input bloccati.
+8. **Limiti dichiarati:** Windows Update/telemetria possono cambiare l'immagine se non congelata; il comportamento del malware non è deterministico; la modalità di rete simulata non riproduce Internet reale. Questi limiti vengono registrati nel report e nella documentazione.
+
+## Quick start
+
+```bash
+# Dal checkout del nuovo repository
+cd argus_rust
+
+# Verifica toolchain (rustup legge rust-toolchain.toml)
+rustup show
+
+# Build e test
+cargo test --workspace
+cargo run -p argus-cli -- version
+cargo run -p argus-cli -- --version
+
+# Gate completo (se `just` è installato)
+just check
+```
+
+Output atteso di `argusctl version`:
+
+```text
+argusctl 0.1.0
+```
+
+In questa fase (M0) non sono ancora disponibili API, worker o VM: le crate non ancora implementate compilano come moduli documentati e vengono riempite secondo la roadmap.
+
+## Struttura del repository
+
+```text
+argus_rust/
+├── AGENTS.md                 # contratto operativo per agenti e sviluppatori
+├── Cargo.toml                # workspace, versione SemVer unica, lints
+├── Cargo.lock
+├── rust-toolchain.toml       # toolchain pinned
+├── rustfmt.toml
+├── deny.toml                 # policy cargo-deny
+├── justfile                  # task locali
+├── README.md
+├── CHANGELOG.md
+├── CONTRIBUTING.md
+├── SECURITY.md
+├── config/                   # configurazione di esempio
+├── crates/
+│   ├── argus-domain/         # tipi puri, stato, ID, errori
+│   ├── argus-config/         # configurazione tipizzata e validazione
+│   ├── argus-hypervisor/     # QEMU/KVM, QMP, QGA/launcher, overlay, rete
+│   ├── argus-collectors/     # Sysmon EVTX, Frida, PCAP
+│   ├── argus-analysis/       # normalizzazione, correlazione, regole, IOC
+│   ├── argus-report/         # report versionato, manifest, STIX
+│   ├── argus-store/          # PostgreSQL, migrazioni, object store
+│   ├── argus-orchestrator/   # workflow, lease, timeout, cleanup
+│   ├── argus-api/            # API HTTP/OpenAPI
+│   ├── argus-worker/         # worker di analisi
+│   ├── argus-cli/            # binario argusctl
+│   └── argus-testkit/        # fake e fixture
+├── docs/
+│   ├── architecture.md
+│   ├── threat-model.md
+│   ├── guest-image.md
+│   ├── operations.md
+│   ├── versioning.md
+│   └── adr/
+├── guest/windows/            # pipeline Golden Image (M3)
+├── web/                      # frontend Rust/WASM (M7)
+├── fixtures/                 # sole fixture sintetiche/benigne sanificate
+├── deploy/                   # systemd, nftables, container
+└── scripts/
+```
+
+Il prototipo Python legacy vive in `../legacy/` e non viene compilato né eseguito dal nuovo progetto.
+
+## Sicurezza
+
+- I campioni sono **codice ostile**: non vanno mai eseguiti sull'host, su un runner CI o su una macchina personale.
+- La VM di analisi non deve avere egress reale verso Internet; il default è `isolated`, con modalità `simulated` per il traffico finto e catturato.
+- L'API richiede autenticazione/autorizzazione in produzione; upload, path e input guest sono sempre validati e limitati.
+- Il modello di minaccia e le invarianti MUST/NEVER sono in [`docs/threat-model.md`](docs/threat-model.md) e [`AGENTS.md`](AGENTS.md).
+- Per segnalazioni di sicurezza vedere [`SECURITY.md`](SECURITY.md).
+
+## Sviluppo, commit e versioning
+
+- **Commit:** solo su richiesta esplicita dell'utente; ogni commit usa **Conventional Commits** con messaggio esplicativo (oggetto + corpo quando serve). Esempi: `feat(domain): add analysis state machine`, `fix(hypervisor): terminate capture on failure`, `docs: document golden image pipeline`.
+- **Branch:** `main` stabile; cambiamenti tramite branch/PR in un flusso collaborativo.
+- **Semantic Versioning 2.0.0:** `MAJOR.MINOR.PATCH`; prima di `1.0.0` le modifiche incompatibili incrementano `MINOR`, funzionalità `MINOR`, correzioni `PATCH`. Le release sono taggate `vX.Y.Z` e accompagnate da aggiornamento di `CHANGELOG.md`.
+- **Schema report/API:** versionati separatamente dal versionamento del software; vedi [`docs/versioning.md`](docs/versioning.md).
+- Dettagli su stile, test e dipendenze in [`CONTRIBUTING.md`](CONTRIBUTING.md) e [`AGENTS.md`](AGENTS.md).
+
+## Documentazione
+
+- [`AGENTS.md`](AGENTS.md) — contesto, obiettivo, architettura target, invarianti, roadmap e regole per agenti.
+- [`docs/architecture.md`](docs/architecture.md) — architettura, componenti, flusso, contratti.
+- [`docs/threat-model.md`](docs/threat-model.md) — asset, avversari, confini, minacce e mitigazioni.
+- [`docs/guest-image.md`](docs/guest-image.md) — requisiti e pipeline della Golden Image.
+- [`docs/operations.md`](docs/operations.md) — deployment, configurazione, storage, retention, osservabilità.
+- [`docs/versioning.md`](docs/versioning.md) — Semantic Versioning, Conventional Commits, release.
+- [`docs/adr/`](docs/adr/) — Architecture Decision Records.
+
+## Licenza
+
+Il progetto è distribuito sotto doppia licenza **MIT OR Apache-2.0**, come i più comuni progetti Rust.
+
+- [`LICENSE-MIT`](LICENSE-MIT)
+- [`LICENSE-APACHE`](LICENSE-APACHE)
+
+Puoi scegliere una delle due licenze. La scelta è provvisoria e può essere modificata dall'autore prima della pubblicazione; eventuali contributi esterni richiederanno un CLA/DCO da definire.

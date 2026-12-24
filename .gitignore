@@ -1,0 +1,49 @@
+# Build artifacts
+/target/
+**/*.rs.bk
+
+# Local runtime data and secrets
+.argus/
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem
+
+# Malware samples, analysis outputs, and capture artifacts
+malware_samples/
+samples/
+results/
+*.iso
+*.qcow2
+*.raw
+*.vmdk
+*.evtx
+*.pcap
+*.pcapng
+*.mov
+
+# Guest image build outputs
+guest/windows/build/
+guest/windows/output/
+guest/windows/*.iso
+guest/windows/*.qcow2
+
+# Frontend build outputs
+web/dist/
+web/pkg/
+node_modules/
+
+# Python / legacy tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Editor and OS noise
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*~
