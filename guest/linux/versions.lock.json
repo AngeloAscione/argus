@@ -1,0 +1,77 @@
+{
+  "schema_version": "1.0",
+  "lock_id": "argus-linux-golden",
+  "notes": "Template lock. Entries with sha256=null MUST be filled by the operator (or via scripts/prepare-artifacts.sh --fill) after setting the REPLACE_WITH version fields and independently checking upstream hashes. Guest provisioning and host build scripts refuse missing, placeholder, or mismatched hashes.",
+  "base_image": {
+    "family": "debian-12",
+    "codename": "bookworm",
+    "architecture": "x86_64",
+    "version": "REPLACE_WITH_DEBIAN_GENERICCLOUD_VERSION (e.g. 12-bookworm genericcloud 20250428-...; the cloud.debian.org image has no version in its URL, record the release date/build you downloaded)",
+    "file": "debian-12-genericcloud-amd64.qcow2",
+    "source_url": "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
+    "sha256": null
+  },
+  "qemu": {
+    "host_version": "REPLACE_WITH_PINNED_QEMU_VERSION (e.g. 9.0.2)",
+    "binary": "qemu-system-x86_64",
+    "binary_sha256": null
+  },
+  "artifacts": {
+    "frida_server": {
+      "version": "17.32.3",
+      "file": "frida-server",
+      "sha256": null,
+      "source": "frida-server-17.32.3-linux-x86_64 renamed to frida-server"
+    },
+    "argus_launcher": {
+      "version": "0.1.0",
+      "file": "argus-launcher",
+      "sha256": null,
+      "source": "built from guest/linux/argus-launcher for x86_64-unknown-linux-musl (static)"
+    }
+  },
+  "configs": {
+    "argus_frida_unit": {
+      "version": "1.0.0",
+      "source": "systemd/argus-frida.service",
+      "file": "argus-frida.service",
+      "sha256": null
+    },
+    "argus_audit_rules": {
+      "version": "1.0.0",
+      "source": "audit/argus.rules",
+      "file": "argus.rules",
+      "sha256": null
+    },
+    "argus_sysctl": {
+      "version": "1.0.0",
+      "source": "sysctl/99-argus.conf",
+      "file": "99-argus.conf",
+      "sha256": null
+    },
+    "provision_script": {
+      "version": "1.0.0",
+      "source": "cloud-init/provision.sh",
+      "file": "provision.sh",
+      "sha256": null
+    },
+    "cloud_init_user_data": {
+      "version": "1.0.0",
+      "source": "cloud-init/user-data.tpl",
+      "file": "user-data",
+      "sha256": null
+    },
+    "cloud_init_meta_data": {
+      "version": "1.0.0",
+      "source": "cloud-init/meta-data",
+      "file": "meta-data",
+      "sha256": null
+    },
+    "cloud_init_network_config": {
+      "version": "1.0.0",
+      "source": "cloud-init/network-config",
+      "file": "network-config",
+      "sha256": null
+    }
+  }
+}

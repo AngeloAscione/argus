@@ -1,13 +1,12 @@
+use crate::guest::{GuestAdapter, LinuxGuest, WindowsGuest};
 use crate::qga::QgaClient;
 use crate::qmp::QmpClient;
-use argus_config::QemuConfig;
+use argus_config::{GuestProfileConfig, QemuConfig};
 use argus_domain::{
     Analysis, CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor, HypervisorError,
     SampleLaunch, SampleSha256, VmHandle,
 };
 use async_trait::async_trait;
-use serde::Deserialize;
-use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -16,15 +15,10 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
-use time::OffsetDateTime;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
 use tokio::time::{Instant, sleep, timeout};
 use tracing::{info, warn};
-
-const LAUNCH_TIMEOUT_SECONDS: u64 = 30;
-const RESULT_POLL_INTERVAL: Duration = Duration::from_millis(100);
-const QGA_SMALL_FILE_LIMIT: usize = 64 * 1024;
 
 struct ManagedVm {
     child: Child,
@@ -39,7 +33,6 @@ struct RunPaths {
     serial_log: PathBuf,
     pidfile: PathBuf,
     stderr_log: PathBuf,
-    artifacts_dir: PathBuf,
 }
 
 impl RunPaths {
@@ -52,47 +45,44 @@ impl RunPaths {
             serial_log: run_dir.join("serial.log"),
             pidfile: run_dir.join("qemu.pid"),
             stderr_log: run_dir.join("qemu.stderr.log"),
-            artifacts_dir: run_dir.join("artifacts"),
         }
     }
 }
 
-#[derive(serde::Serialize)]
-struct LauncherJob<'a> {
-    sample_path: &'a str,
-    timeout_seconds: u64,
-}
-
-#[derive(Deserialize)]
-struct LauncherStarted {
-    pid: Option<u32>,
-}
-
-#[derive(Deserialize)]
-struct LauncherResult {
-    exit_code: Option<i32>,
-    timed_out: bool,
-}
-
 /// Direct QEMU/KVM hypervisor backend.
 ///
-/// The backend never uses `sudo` or `virsh`: QEMU is launched directly, QMP is
-/// spoken over a Unix socket, QGA over its virtio-serial chardev socket, and
-/// the isolated network uses QEMU user-mode networking with `restrict=on`
-/// (no host or Internet reachability except the explicit Frida hostfwd).
+/// The core is OS-agnostic: it owns overlays, QMP, QGA connectivity, isolated
+/// user-mode networking, cleanup, and reconciliation. Guest-specific behavior
+/// is delegated to a [`GuestAdapter`] selected by the analysis profile.
 pub struct QemuHypervisor {
     config: QemuConfig,
     data_dir: PathBuf,
     active: Arc<Mutex<HashMap<String, ManagedVm>>>,
+    adapters: Arc<HashMap<String, Arc<dyn GuestAdapter>>>,
 }
 
 impl QemuHypervisor {
-    /// Creates a QEMU/KVM backend rooted at `data_dir`.
+    /// Creates a QEMU/KVM backend using the built-in adapters from `config.profiles`.
     pub fn new(config: QemuConfig, data_dir: impl Into<PathBuf>) -> Self {
+        let adapters = build_default_adapters(&config);
+        Self::with_adapters(config, data_dir, adapters)
+    }
+
+    /// Creates a QEMU/KVM backend with a custom profile-to-adapter map.
+    ///
+    /// This is the extension point for operating systems implemented outside
+    /// this crate: implement [`GuestAdapter`], register it under the profile
+    /// names used by `config.profiles`, and pass the map here.
+    pub fn with_adapters(
+        config: QemuConfig,
+        data_dir: impl Into<PathBuf>,
+        adapters: HashMap<String, Arc<dyn GuestAdapter>>,
+    ) -> Self {
         Self {
             config,
             data_dir: data_dir.into(),
             active: Arc::new(Mutex::new(HashMap::new())),
+            adapters: Arc::new(adapters),
         }
     }
 
@@ -102,9 +92,6 @@ impl QemuHypervisor {
     }
 
     /// Removes stale run directories whose QEMU process is no longer alive.
-    ///
-    /// A directory whose PID file points to a live QEMU process matching the run
-    /// directory (including another worker) is left untouched.
     pub async fn reconcile_orphans(&self) -> Result<u64, HypervisorError> {
         let runs_root = self.runs_root();
         if !runs_root.exists() {
@@ -145,6 +132,22 @@ impl QemuHypervisor {
         Ok(cleaned)
     }
 
+    fn adapter_for(&self, profile: &str) -> Result<Arc<dyn GuestAdapter>, HypervisorError> {
+        self.adapters.get(profile).cloned().ok_or_else(|| {
+            HypervisorError::Config(format!(
+                "no guest adapter registered for profile '{profile}'"
+            ))
+        })
+    }
+
+    fn profile_config(&self, profile: &str) -> Result<&GuestProfileConfig, HypervisorError> {
+        self.config.profile(profile).ok_or_else(|| {
+            HypervisorError::Config(format!(
+                "guest profile '{profile}' is not defined in qemu.profiles"
+            ))
+        })
+    }
+
     async fn connect_qmp(
         &self,
         path: &Path,
@@ -158,11 +161,15 @@ impl QemuHypervisor {
         QgaClient::connect(path, timeout_duration).await
     }
 
-    async fn probe_ready(&self, paths: &RunPaths) -> Result<GuestIdentity, HypervisorError> {
+    async fn probe_ready(
+        &self,
+        paths: &RunPaths,
+        adapter: &Arc<dyn GuestAdapter>,
+    ) -> Result<GuestIdentity, HypervisorError> {
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
         qga.ping().await?;
         let marker_bytes = qga
-            .read_small_file(&self.config.image_marker_path, 4096)
+            .read_small_file(adapter.image_marker_path(), 4096)
             .await?;
         let image_marker = String::from_utf8(marker_bytes)
             .map_err(|error| HypervisorError::Guest(format!("image marker is not UTF-8: {error}")))?
@@ -199,18 +206,43 @@ impl QemuHypervisor {
     }
 }
 
+fn build_default_adapters(config: &QemuConfig) -> HashMap<String, Arc<dyn GuestAdapter>> {
+    let mut adapters: HashMap<String, Arc<dyn GuestAdapter>> = HashMap::new();
+    for (profile_name, profile) in &config.profiles {
+        let adapter: Option<Arc<dyn GuestAdapter>> = match profile.adapter.as_str() {
+            "linux" => Some(Arc::new(LinuxGuest::from_settings(&profile.settings))),
+            "windows" => Some(Arc::new(WindowsGuest::from_settings(&profile.settings))),
+            other => {
+                warn!(
+                    profile = %profile_name,
+                    adapter = other,
+                    "unknown guest adapter; profile will be rejected at provision time"
+                );
+                None
+            }
+        };
+        if let Some(adapter) = adapter {
+            adapters.insert(profile_name.clone(), adapter);
+        }
+    }
+    adapters
+}
+
 #[async_trait]
 impl Hypervisor for QemuHypervisor {
     async fn provision(&self, analysis: &Analysis) -> Result<VmHandle, HypervisorError> {
+        let profile = self.profile_config(&analysis.profile)?;
+        let _adapter = self.adapter_for(&analysis.profile)?;
         let runs_root = self.runs_root();
         tokio::fs::create_dir_all(&runs_root)
             .await
             .map_err(|error| HypervisorError::Io(format!("cannot create runs root: {error}")))?;
 
-        if !self.config.golden_image.is_file() {
+        if !profile.golden_image.is_file() {
             return Err(HypervisorError::Config(format!(
-                "golden image {} does not exist",
-                self.config.golden_image.display()
+                "golden image {} does not exist for profile '{}'",
+                profile.golden_image.display(),
+                analysis.profile
             )));
         }
 
@@ -234,7 +266,7 @@ impl Hypervisor for QemuHypervisor {
         let paths = RunPaths::new(&run_dir);
         let overlay_result = create_overlay(
             &self.config.img_binary,
-            &self.config.golden_image,
+            &profile.golden_image,
             &paths.overlay,
         )
         .await;
@@ -253,6 +285,7 @@ impl Hypervisor for QemuHypervisor {
 
         Ok(VmHandle {
             analysis_id: analysis.id,
+            profile: analysis.profile.clone(),
             run_key,
             run_dir,
             host_frida_port,
@@ -260,6 +293,8 @@ impl Hypervisor for QemuHypervisor {
     }
 
     async fn boot(&self, vm: &VmHandle, timeout_duration: Duration) -> Result<(), HypervisorError> {
+        let profile = self.profile_config(&vm.profile)?;
+        let adapter = self.adapter_for(&vm.profile)?;
         let paths = self.ensure_run_dir(vm)?;
         if !paths.overlay.is_file() {
             return Err(HypervisorError::Config(format!(
@@ -277,7 +312,7 @@ impl Hypervisor for QemuHypervisor {
             }
         }
 
-        let args = build_qemu_args(&self.config, vm);
+        let args = build_qemu_args(&self.config, profile, vm, &adapter.extra_qemu_args());
         let stderr_file = fs::File::create(&paths.stderr_log).map_err(|error| {
             HypervisorError::Io(format!("cannot create qemu stderr log: {error}"))
         })?;
@@ -319,7 +354,12 @@ impl Hypervisor for QemuHypervisor {
                 run_dir: vm.run_dir.clone(),
             },
         );
-        info!(run_key = %vm.run_key, run_dir = %vm.run_dir.display(), "qemu vm booted");
+        info!(
+            run_key = %vm.run_key,
+            profile = %vm.profile,
+            run_dir = %vm.run_dir.display(),
+            "qemu vm booted"
+        );
         Ok(())
     }
 
@@ -329,6 +369,7 @@ impl Hypervisor for QemuHypervisor {
         timeout_duration: Duration,
     ) -> Result<GuestIdentity, HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
+        let adapter = self.adapter_for(&vm.profile)?;
         let deadline = Instant::now() + timeout_duration;
         let poll = Duration::from_millis(self.config.ready_poll_interval_ms.max(1));
         let mut last_error = String::from("no readiness attempt");
@@ -340,7 +381,7 @@ impl Hypervisor for QemuHypervisor {
                     "guest not ready: {last_error}"
                 )));
             }
-            match timeout(remaining, self.probe_ready(&paths)).await {
+            match timeout(remaining, self.probe_ready(&paths, &adapter)).await {
                 Ok(Ok(identity)) => return Ok(identity),
                 Ok(Err(error)) => last_error = error.to_string(),
                 Err(_) => {
@@ -363,43 +404,11 @@ impl Hypervisor for QemuHypervisor {
         source_path: &Path,
     ) -> Result<(), HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
+        let adapter = self.adapter_for(&vm.profile)?;
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
-        qga.write_file_from_path(&self.config.guest_sample_path, source_path)
+        qga.write_file_from_path(adapter.sample_guest_path(), source_path)
             .await?;
-
-        let result = qga
-            .exec(
-                r"C:\Windows\System32\certutil.exe",
-                &[
-                    "-hashfile".to_string(),
-                    self.config.guest_sample_path.clone(),
-                    "SHA256".to_string(),
-                ],
-                Duration::from_secs(self.config.qmp_timeout_seconds.max(30)),
-            )
-            .await?;
-        if result.timed_out {
-            return Err(HypervisorError::Timeout(
-                "certutil checksum verification timed out".into(),
-            ));
-        }
-        if result.exit_code != Some(0) {
-            return Err(HypervisorError::Guest(format!(
-                "certutil failed: {}",
-                String::from_utf8_lossy(&result.stderr)
-            )));
-        }
-        let output = String::from_utf8_lossy(&result.stdout);
-        let actual = extract_sha256(&output).ok_or_else(|| {
-            HypervisorError::Guest("cannot parse SHA-256 from certutil output".into())
-        })?;
-        if actual != sample_sha.as_str() {
-            return Err(HypervisorError::Guest(format!(
-                "sample checksum mismatch: expected {}, got {actual}",
-                sample_sha.as_str()
-            )));
-        }
-        Ok(())
+        adapter.verify_sample(&mut qga, sample_sha).await
     }
 
     async fn launch_sample(
@@ -408,90 +417,16 @@ impl Hypervisor for QemuHypervisor {
         max_duration: Duration,
     ) -> Result<SampleLaunch, HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
-        let job = LauncherJob {
-            sample_path: &self.config.guest_sample_path,
-            timeout_seconds: max_duration.as_secs().max(1),
-        };
-        let job_bytes = serde_json::to_vec(&job)
-            .map_err(|error| HypervisorError::Guest(format!("cannot encode job JSON: {error}")))?;
-
+        let adapter = self.adapter_for(&vm.profile)?;
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
-        let cleanup_script = format!(
-            "del /q \"{}\" \"{}\" \"{}\" \"{}\" 2>nul & exit /b 0",
-            self.config.launcher_job_path,
-            self.config.launcher_started_path,
-            self.config.launcher_resume_path,
-            self.config.launcher_result_path
-        );
-        let cleanup = qga
-            .exec(
-                r"C:\Windows\System32\cmd.exe",
-                &["/c".to_string(), cleanup_script],
-                Duration::from_secs(15),
-            )
-            .await?;
-        if cleanup.timed_out {
-            return Err(HypervisorError::Timeout(
-                "cleaning previous launcher files timed out".into(),
-            ));
-        }
-
-        qga.write_bytes(&self.config.launcher_job_path, &job_bytes)
-            .await?;
-        let launch = qga
-            .exec(
-                r"C:\Windows\System32\schtasks.exe",
-                &[
-                    "/run".to_string(),
-                    "/tn".to_string(),
-                    self.config.launcher_task_name.clone(),
-                ],
-                Duration::from_secs(15),
-            )
-            .await?;
-        if launch.timed_out {
-            return Err(HypervisorError::Timeout("schtasks timed out".into()));
-        }
-        if launch.exit_code != Some(0) {
-            return Err(HypervisorError::Guest(format!(
-                "schtasks failed: {}",
-                String::from_utf8_lossy(&launch.stderr)
-            )));
-        }
-        drop(qga);
-
-        let deadline = Instant::now() + Duration::from_secs(LAUNCH_TIMEOUT_SECONDS);
-        loop {
-            let error = match self
-                .read_guest_json_from_path::<LauncherStarted>(
-                    &paths.qga_socket,
-                    &self.config.launcher_started_path,
-                    QGA_SMALL_FILE_LIMIT,
-                )
-                .await
-            {
-                Ok(started) => {
-                    return Ok(SampleLaunch {
-                        guest_pid: started.pid,
-                        started_at: OffsetDateTime::now_utc(),
-                    });
-                }
-                Err(error) => error,
-            };
-            if Instant::now() >= deadline {
-                return Err(HypervisorError::Timeout(format!(
-                    "waiting for launcher started file: {error}"
-                )));
-            }
-            sleep(RESULT_POLL_INTERVAL).await;
-        }
+        adapter.launch_sample(&mut qga, max_duration).await
     }
 
     async fn resume_sample(&self, vm: &VmHandle) -> Result<(), HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
+        let adapter = self.adapter_for(&vm.profile)?;
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
-        qga.write_bytes(&self.config.launcher_resume_path, b"resume\n")
-            .await
+        adapter.resume_sample(&mut qga).await
     }
 
     async fn wait_sample(
@@ -500,75 +435,25 @@ impl Hypervisor for QemuHypervisor {
         timeout_duration: Duration,
     ) -> Result<ExecutionReceipt, HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
-        let deadline = Instant::now() + timeout_duration;
-        loop {
-            let error = match self
-                .read_guest_json_from_path::<LauncherResult>(
-                    &paths.qga_socket,
-                    &self.config.launcher_result_path,
-                    QGA_SMALL_FILE_LIMIT,
-                )
-                .await
-            {
-                Ok(result) => {
-                    return Ok(ExecutionReceipt {
-                        finished_at: OffsetDateTime::now_utc(),
-                        exit_code: result.exit_code,
-                        timed_out: result.timed_out,
-                    });
-                }
-                Err(error) => error,
-            };
-            if Instant::now() >= deadline {
-                return Err(HypervisorError::Timeout(format!(
-                    "waiting for launcher result: {error}"
-                )));
-            }
-            sleep(RESULT_POLL_INTERVAL).await;
-        }
+        let adapter = self.adapter_for(&vm.profile)?;
+        let mut qga = self.connect_qga(&paths.qga_socket).await?;
+        adapter.wait_sample(&mut qga, timeout_duration).await
     }
 
     async fn collect(&self, vm: &VmHandle) -> Result<Vec<CollectedArtifact>, HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
+        let adapter = self.adapter_for(&vm.profile)?;
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
-        let export = qga
-            .exec(
-                r"C:\Windows\System32\wevtutil.exe",
-                &[
-                    "epl".to_string(),
-                    "Microsoft-Windows-Sysmon/Operational".to_string(),
-                    self.config.sysmon_export_path.clone(),
-                    "/ow:true".to_string(),
-                ],
-                Duration::from_secs(60),
-            )
-            .await?;
-        if export.timed_out {
-            return Err(HypervisorError::Timeout(
-                "wevtutil Sysmon export timed out".into(),
-            ));
+        let mut artifacts = adapter.collect(&mut qga, &vm.run_dir).await?;
+        if paths.pcap.is_file() {
+            artifacts.push(CollectedArtifact {
+                kind: "pcap".into(),
+                path: paths.pcap,
+                content_type: Some("application/vnd.tcpdump.pcap".into()),
+                truncated: false,
+            });
         }
-        if export.exit_code != Some(0) {
-            return Err(HypervisorError::Guest(format!(
-                "wevtutil failed: {}",
-                String::from_utf8_lossy(&export.stderr)
-            )));
-        }
-
-        tokio::fs::create_dir_all(&paths.artifacts_dir)
-            .await
-            .map_err(|error| {
-                HypervisorError::Io(format!("cannot create artifacts dir: {error}"))
-            })?;
-        let host_path = paths.artifacts_dir.join("sysmon.evtx");
-        qga.download_file(&self.config.sysmon_export_path, &host_path)
-            .await?;
-        Ok(vec![CollectedArtifact {
-            kind: "sysmon_evtx".into(),
-            path: host_path,
-            content_type: Some("application/octet-stream".into()),
-            truncated: false,
-        }])
+        Ok(artifacts)
     }
 
     async fn cleanup(&self, vm: &VmHandle) -> Result<(), HypervisorError> {
@@ -617,23 +502,14 @@ impl Hypervisor for QemuHypervisor {
     }
 }
 
-impl QemuHypervisor {
-    async fn read_guest_json_from_path<T: DeserializeOwned>(
-        &self,
-        qga_socket: &Path,
-        guest_path: &str,
-        max_bytes: usize,
-    ) -> Result<T, HypervisorError> {
-        let mut qga = self.connect_qga(qga_socket).await?;
-        let bytes = qga.read_small_file(guest_path, max_bytes).await?;
-        serde_json::from_slice(&bytes)
-            .map_err(|error| HypervisorError::GuestAgent(format!("invalid guest JSON: {error}")))
-    }
-}
-
-fn build_qemu_args(config: &QemuConfig, vm: &VmHandle) -> Vec<String> {
+fn build_qemu_args(
+    config: &QemuConfig,
+    profile: &GuestProfileConfig,
+    vm: &VmHandle,
+    extra_args: &[String],
+) -> Vec<String> {
     let paths = RunPaths::new(&vm.run_dir);
-    vec![
+    let mut args = vec![
         "-name".into(),
         format!("argus-{}", vm.run_key),
         "-machine".into(),
@@ -641,9 +517,9 @@ fn build_qemu_args(config: &QemuConfig, vm: &VmHandle) -> Vec<String> {
         "-cpu".into(),
         "host".into(),
         "-smp".into(),
-        config.vcpus.to_string(),
+        profile.vcpus.to_string(),
         "-m".into(),
-        config.memory_mb.to_string(),
+        profile.memory_mb.to_string(),
         "-drive".into(),
         format!("file={},if=virtio,format=qcow2", paths.overlay.display()),
         "-netdev".into(),
@@ -678,7 +554,9 @@ fn build_qemu_args(config: &QemuConfig, vm: &VmHandle) -> Vec<String> {
         "-boot".into(),
         "order=c".into(),
         "-no-reboot".into(),
-    ]
+    ];
+    args.extend(extra_args.iter().cloned());
+    args
 }
 
 async fn create_overlay(
@@ -721,12 +599,6 @@ fn allocate_free_port() -> Result<u16, HypervisorError> {
     Ok(port)
 }
 
-fn extract_sha256(text: &str) -> Option<String> {
-    text.split_whitespace()
-        .find(|token| token.len() == 64 && token.bytes().all(|byte| byte.is_ascii_hexdigit()))
-        .map(str::to_ascii_lowercase)
-}
-
 async fn read_pid(path: &Path) -> Option<u32> {
     let raw = tokio::fs::read_to_string(path).await.ok()?;
     raw.trim().parse::<u32>().ok()
@@ -761,9 +633,13 @@ async fn terminate_owned_process(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::guest::extract_sha256;
+    use argus_config::{DEFAULT_PROFILE_LINUX, DEFAULT_PROFILE_WINDOWS};
     use argus_domain::{AnalysisId, AnalysisStatus};
+    use std::collections::BTreeMap;
+    use time::OffsetDateTime;
 
-    fn config_for_test(_dir: &Path, golden_image: PathBuf) -> QemuConfig {
+    fn config_for_test(golden_image: PathBuf) -> QemuConfig {
         let img_binary = if Path::new("/usr/bin/qemu-img").exists() {
             PathBuf::from("/usr/bin/qemu-img")
         } else {
@@ -771,22 +647,43 @@ mod tests {
         };
         QemuConfig {
             img_binary,
-            golden_image,
-            memory_mb: 128,
-            vcpus: 1,
             qmp_timeout_seconds: 5,
             ready_poll_interval_ms: 50,
+            profiles: BTreeMap::from([
+                (
+                    DEFAULT_PROFILE_LINUX.to_string(),
+                    GuestProfileConfig {
+                        adapter: "linux".into(),
+                        golden_image: golden_image.clone(),
+                        memory_mb: 128,
+                        vcpus: 1,
+                        extra_qemu_args: Vec::new(),
+                        settings: BTreeMap::new(),
+                    },
+                ),
+                (
+                    DEFAULT_PROFILE_WINDOWS.to_string(),
+                    GuestProfileConfig {
+                        adapter: "windows".into(),
+                        golden_image,
+                        memory_mb: 256,
+                        vcpus: 2,
+                        extra_qemu_args: Vec::new(),
+                        settings: BTreeMap::new(),
+                    },
+                ),
+            ]),
             ..QemuConfig::default()
         }
     }
 
-    fn dummy_analysis() -> Analysis {
+    fn dummy_analysis(profile: &str) -> Analysis {
         let now = OffsetDateTime::now_utc();
         Analysis {
             id: AnalysisId::generate(),
             sample_sha256: SampleSha256::parse(&"f".repeat(64)).expect("valid digest"),
             status: AnalysisStatus::Queued,
-            profile: "windows-10-default".into(),
+            profile: profile.into(),
             image_id: None,
             network_mode: "isolated".into(),
             attempts: 0,
@@ -811,11 +708,16 @@ mod tests {
     fn qemu_args_are_isolated_and_do_not_use_sudo_or_nat() {
         let vm = VmHandle {
             analysis_id: AnalysisId::generate(),
+            profile: DEFAULT_PROFILE_LINUX.into(),
             run_key: "run-key".into(),
             run_dir: PathBuf::from("/var/lib/argus/runs/run-key"),
             host_frida_port: 41000,
         };
-        let args = build_qemu_args(&QemuConfig::default(), &vm);
+        let config = QemuConfig::default();
+        let profile = config
+            .profile(DEFAULT_PROFILE_LINUX)
+            .expect("linux profile");
+        let args = build_qemu_args(&config, profile, &vm, &[]);
         let joined = args.join(" ");
         assert!(joined.contains("q35,accel=kvm"));
         assert!(joined.contains("restrict=on"));
@@ -824,6 +726,7 @@ mod tests {
         assert!(joined.contains("org.qemu.guest_agent.0"));
         assert!(joined.contains("unix:/var/lib/argus/runs/run-key/qmp.sock"));
         assert!(joined.contains("file=/var/lib/argus/runs/run-key/overlay.qcow2"));
+        assert!(joined.contains("-m 1024"));
         assert!(!joined.contains("sudo"));
         assert!(!joined.contains("mode=nat"));
         assert!(!joined.contains("network=default"));
@@ -837,6 +740,20 @@ mod tests {
         );
         assert_eq!(extract_sha256(&output), Some(digest));
         assert_eq!(extract_sha256("no hash here"), None);
+    }
+
+    #[test]
+    fn unknown_profile_is_rejected_at_provision() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let base = dir.path().join("base.qcow2");
+        fs::write(&base, b"not-used").expect("write");
+        let data_dir = dir.path().join("data");
+        let hypervisor = QemuHypervisor::new(config_for_test(base), &data_dir);
+        let runtime = tokio::runtime::Runtime::new().expect("runtime");
+        let error = runtime
+            .block_on(hypervisor.provision(&dummy_analysis("unknown-profile")))
+            .expect_err("unknown profile must fail");
+        assert!(matches!(error, HypervisorError::Config(_)));
     }
 
     #[tokio::test]
@@ -857,9 +774,10 @@ mod tests {
         assert!(status.success());
 
         let data_dir = dir.path().join("data");
-        let hypervisor = QemuHypervisor::new(config_for_test(&data_dir, base), &data_dir);
-        let analysis = dummy_analysis();
+        let hypervisor = QemuHypervisor::new(config_for_test(base), &data_dir);
+        let analysis = dummy_analysis(DEFAULT_PROFILE_LINUX);
         let handle = hypervisor.provision(&analysis).await.expect("provision");
+        assert_eq!(handle.profile, DEFAULT_PROFILE_LINUX);
         assert!(handle.run_dir.join("overlay.qcow2").is_file());
 
         let info = Command::new("/usr/bin/qemu-img")
@@ -894,8 +812,8 @@ mod tests {
         assert!(status.success());
 
         let data_dir = dir.path().join("data");
-        let hypervisor = QemuHypervisor::new(config_for_test(&data_dir, base), &data_dir);
-        let analysis = dummy_analysis();
+        let hypervisor = QemuHypervisor::new(config_for_test(base), &data_dir);
+        let analysis = dummy_analysis(DEFAULT_PROFILE_LINUX);
         let handle = hypervisor.provision(&analysis).await.expect("provision");
         hypervisor
             .boot(&handle, Duration::from_secs(10))
@@ -932,10 +850,8 @@ mod tests {
             .await
             .expect("write");
 
-        let hypervisor = QemuHypervisor::new(
-            config_for_test(&data_dir, dir.path().join("unused.qcow2")),
-            &data_dir,
-        );
+        let hypervisor =
+            QemuHypervisor::new(config_for_test(dir.path().join("unused.qcow2")), &data_dir);
         let cleaned = hypervisor.reconcile_orphans().await.expect("reconcile");
         assert_eq!(cleaned, 1);
         assert!(!stale.exists());

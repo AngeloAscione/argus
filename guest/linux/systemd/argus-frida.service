@@ -1,0 +1,24 @@
+[Unit]
+Description=ARGUS Frida server (unprivileged guest analysis helper)
+Documentation=https://frida.re/
+After=network.target auditd.service
+Wants=auditd.service
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+Environment=HOME=/home/argus
+ExecStart=/opt/argus/frida-server -l 0.0.0.0:27042
+Restart=always
+RestartSec=1
+TimeoutStopSec=5
+KillMode=control-group
+# Same-uid ptrace/process_vm access to the sample is allowed by
+# kernel.yama.ptrace_scope=0 in /etc/sysctl.d/99-argus.conf.
+NoNewPrivileges=yes
+PrivateTmp=yes
+LimitNOFILE=4096
+
+[Install]
+WantedBy=multi-user.target

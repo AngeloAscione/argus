@@ -15,6 +15,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -36,16 +37,20 @@ pub struct ApiState {
     api_key: Arc<str>,
     max_sample_bytes: u64,
     uploads_dir: PathBuf,
+    default_profile: String,
+    profiles: Arc<BTreeSet<String>>,
 }
 
 impl ApiState {
-    /// Creates API state with required dependencies.
+    /// Creates API state with required dependencies and guest profiles.
     pub fn new(
         repository: Arc<dyn AnalysisRepository>,
         blobs: Arc<dyn BlobStore>,
         api_key: impl Into<String>,
         max_sample_bytes: u64,
         uploads_dir: impl Into<PathBuf>,
+        default_profile: impl Into<String>,
+        profiles: impl IntoIterator<Item = String>,
     ) -> Self {
         Self {
             repository,
@@ -53,6 +58,8 @@ impl ApiState {
             api_key: Arc::from(api_key.into()),
             max_sample_bytes,
             uploads_dir: uploads_dir.into(),
+            default_profile: default_profile.into(),
+            profiles: Arc::new(profiles.into_iter().collect()),
         }
     }
 }
@@ -181,75 +188,97 @@ async fn create_analysis(
         })?;
 
     let mut uploaded: Option<UploadedField> = None;
+    let mut requested_profile: Option<String> = None;
 
     while let Some(mut field) = multipart
         .next_field()
         .await
         .map_err(|error| ApiError::bad_request("invalid_multipart", error.to_string()))?
     {
-        if field.name() != Some("file") {
-            continue;
-        }
-
-        let filename = field
-            .file_name()
-            .map(sanitize_display_filename)
-            .unwrap_or_else(|| "sample.bin".to_string());
-        let content_type = field.content_type().map(ToOwned::to_owned);
-
-        let temp = NamedTempFile::new_in(&state.uploads_dir).map_err(|error| {
-            tracing::error!(%error, "cannot create temp upload");
-            ApiError::internal("cannot prepare upload storage")
-        })?;
-        let std_file = temp.as_file().try_clone().map_err(|error| {
-            tracing::error!(%error, "cannot clone temp upload handle");
-            ApiError::internal("cannot prepare upload storage")
-        })?;
-        let mut file = tokio::fs::File::from_std(std_file);
-
-        let mut total: u64 = 0;
-        while let Some(chunk) = field
-            .chunk()
-            .await
-            .map_err(|error| ApiError::bad_request("invalid_multipart", error.to_string()))?
-        {
-            total = total.checked_add(chunk.len() as u64).ok_or_else(|| {
-                ApiError::payload_too_large("sample exceeds the configured size limit")
-            })?;
-            if total > state.max_sample_bytes {
-                return Err(ApiError::payload_too_large(
-                    "sample exceeds the configured size limit",
-                ));
+        match field.name() {
+            Some("profile") => {
+                let value = field
+                    .text()
+                    .await
+                    .map_err(|error| ApiError::bad_request("invalid_profile", error.to_string()))?;
+                let value = value.trim().to_string();
+                if value.is_empty() {
+                    return Err(ApiError::bad_request(
+                        "invalid_profile",
+                        "profile must not be empty",
+                    ));
+                }
+                requested_profile = Some(value);
             }
-            file.write_all(&chunk).await.map_err(|error| {
-                tracing::error!(%error, "cannot write temp upload");
-                ApiError::internal("cannot store uploaded sample")
-            })?;
+            Some("file") => {
+                if uploaded.is_some() {
+                    return Err(ApiError::bad_request(
+                        "duplicate_file",
+                        "only one `file` field is allowed",
+                    ));
+                }
+
+                let filename = field
+                    .file_name()
+                    .map(sanitize_display_filename)
+                    .unwrap_or_else(|| "sample.bin".to_string());
+                let content_type = field.content_type().map(ToOwned::to_owned);
+
+                let temp = NamedTempFile::new_in(&state.uploads_dir).map_err(|error| {
+                    tracing::error!(%error, "cannot create temp upload");
+                    ApiError::internal("cannot prepare upload storage")
+                })?;
+                let std_file = temp.as_file().try_clone().map_err(|error| {
+                    tracing::error!(%error, "cannot clone temp upload handle");
+                    ApiError::internal("cannot prepare upload storage")
+                })?;
+                let mut file = tokio::fs::File::from_std(std_file);
+
+                let mut total: u64 = 0;
+                while let Some(chunk) = field.chunk().await.map_err(|error| {
+                    ApiError::bad_request("invalid_multipart", error.to_string())
+                })? {
+                    total = total.checked_add(chunk.len() as u64).ok_or_else(|| {
+                        ApiError::payload_too_large("sample exceeds the configured size limit")
+                    })?;
+                    if total > state.max_sample_bytes {
+                        return Err(ApiError::payload_too_large(
+                            "sample exceeds the configured size limit",
+                        ));
+                    }
+                    file.write_all(&chunk).await.map_err(|error| {
+                        tracing::error!(%error, "cannot write temp upload");
+                        ApiError::internal("cannot store uploaded sample")
+                    })?;
+                }
+
+                file.flush().await.map_err(|error| {
+                    tracing::error!(%error, "cannot flush temp upload");
+                    ApiError::internal("cannot store uploaded sample")
+                })?;
+                file.sync_all().await.map_err(|error| {
+                    tracing::error!(%error, "cannot sync temp upload");
+                    ApiError::internal("cannot store uploaded sample")
+                })?;
+                drop(file);
+
+                if total == 0 {
+                    return Err(ApiError::bad_request(
+                        "empty_sample",
+                        "the uploaded sample is empty",
+                    ));
+                }
+
+                uploaded = Some(UploadedField {
+                    temp,
+                    filename,
+                    content_type,
+                });
+            }
+            _ => {
+                let _ = field.bytes().await;
+            }
         }
-
-        file.flush().await.map_err(|error| {
-            tracing::error!(%error, "cannot flush temp upload");
-            ApiError::internal("cannot store uploaded sample")
-        })?;
-        file.sync_all().await.map_err(|error| {
-            tracing::error!(%error, "cannot sync temp upload");
-            ApiError::internal("cannot store uploaded sample")
-        })?;
-        drop(file);
-
-        if total == 0 {
-            return Err(ApiError::bad_request(
-                "empty_sample",
-                "the uploaded sample is empty",
-            ));
-        }
-
-        uploaded = Some(UploadedField {
-            temp,
-            filename,
-            content_type,
-        });
-        break;
     }
 
     let Some(uploaded) = uploaded else {
@@ -258,6 +287,14 @@ async fn create_analysis(
             "multipart field `file` is required",
         ));
     };
+
+    let profile = requested_profile.unwrap_or_else(|| state.default_profile.clone());
+    if !state.profiles.contains(&profile) {
+        return Err(ApiError::bad_request(
+            "invalid_profile",
+            format!("unknown guest profile '{profile}'"),
+        ));
+    }
 
     let stored = state.blobs.put_file(uploaded.temp.path()).await?;
     drop(uploaded.temp);
@@ -274,7 +311,7 @@ async fn create_analysis(
         id: AnalysisId::generate(),
         sample_sha256: stored.sha256,
         status: AnalysisStatus::Queued,
-        profile: "windows-10-default".into(),
+        profile,
         image_id: None,
         network_mode: "isolated".into(),
         attempts: 0,

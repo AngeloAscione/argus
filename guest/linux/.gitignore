@@ -1,0 +1,27 @@
+# Operator-supplied inputs and binaries (never commit)
+/artifacts/
+*.qcow2
+*.qcow2.*
+*.img
+*.iso
+*.raw
+*.vmdk
+*.zip
+*.deb
+*.log
+
+# Build outputs and temporary staging
+/build/
+/output/
+
+# Rust launcher artifacts
+/argus-launcher/target/
+target/
+
+# Secrets / local configuration
+.env
+.env.*
+!.env.example
+secrets/
+*.key
+*.pem

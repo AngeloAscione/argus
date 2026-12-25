@@ -1,0 +1,32 @@
+## ARGUS Linux guest audit baseline (auditd 3.x, Debian 12 bookworm).
+##
+## Installed as /etc/audit/rules.d/argus.rules (and copied to
+## /etc/audit/audit.rules) by cloud-init/provision.sh. The provisioning script
+## removes other *.rules files from /etc/audit/rules.d so augenrules --load
+## applies exactly this baseline.
+##
+## Scope: processes running with real uid >= 1000, i.e. the unprivileged
+## `argus` user, the launcher, the sample, and all of its children/descendants.
+## System daemons (uid < 1000) are excluded to keep /var/log/audit/audit.log
+## bounded and focused on sample behavior. Keys:
+##   argus_exec : process execution (execve/execveat)
+##   argus_file : file open/write/create/rename/unlink/permission changes
+##   argus_net  : network connect/bind/send/recv/listen/accept
+
+-D
+-b 8192
+-f 1
+
+# --- Process execution -----------------------------------------------------
+-a always,exit -F arch=b64 -F uid>=1000 -S execve,execveat -k argus_exec
+-a always,exit -F arch=b32 -F uid>=1000 -S execve,execveat -k argus_exec
+
+# --- File open / write / metadata -----------------------------------------
+-a always,exit -F arch=b64 -F uid>=1000 -S open,openat,openat2,creat,truncate,ftruncate,rename,renameat,renameat2,unlink,unlinkat,chmod,fchmod,fchmodat,chown,fchown,fchownat -k argus_file
+-a always,exit -F arch=b32 -F uid>=1000 -S open,openat,openat2,creat,truncate,ftruncate,rename,renameat,renameat2,unlink,unlinkat,chmod,fchmod,fchmodat,chown,fchown,fchownat -k argus_file
+
+# --- Network connect / bind / data ----------------------------------------
+-a always,exit -F arch=b64 -F uid>=1000 -S connect,bind,sendto,sendmsg,recvfrom,recvmsg,listen,accept,accept4 -k argus_net
+# i386 has no direct accept syscall (libc uses accept4/socketcall); listing
+# accept on arch=b32 makes augenrules reject the whole rule set.
+-a always,exit -F arch=b32 -F uid>=1000 -S connect,bind,sendto,sendmsg,recvfrom,recvmsg,listen,accept4 -k argus_net

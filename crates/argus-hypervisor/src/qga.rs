@@ -1,4 +1,6 @@
+use crate::guest::{GuestExecResult, GuestSession};
 use argus_domain::HypervisorError;
+use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::{Value, json};
@@ -10,14 +12,6 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::time::{Instant, sleep, timeout};
 
 const FILE_CHUNK_SIZE: usize = 64 * 1024;
-
-/// Result of a guest-exec command.
-pub struct GuestExecResult {
-    pub exit_code: Option<i32>,
-    pub stdout: Vec<u8>,
-    pub stderr: Vec<u8>,
-    pub timed_out: bool,
-}
 
 /// Minimal QEMU Guest Agent client over the QGA virtio-serial chardev socket.
 pub struct QgaClient {
@@ -121,13 +115,12 @@ impl QgaClient {
         self.request("guest-ping", None).await.map(|_| ())
     }
 
-    /// Runs a command in the guest and polls until completion or timeout.
-    pub async fn exec(
+    /// Starts a guest command and returns immediately with its guest PID.
+    pub async fn start_exec(
         &mut self,
         path: &str,
         args: &[String],
-        timeout: Duration,
-    ) -> Result<GuestExecResult, HypervisorError> {
+    ) -> Result<u32, HypervisorError> {
         let response = self
             .request(
                 "guest-exec",
@@ -139,6 +132,18 @@ impl QgaClient {
             )
             .await?;
         let pid = extract_u64(&response, "pid")?;
+        u32::try_from(pid)
+            .map_err(|_| HypervisorError::GuestAgent(format!("guest pid overflow: {pid}")))
+    }
+
+    /// Runs a command in the guest and polls until completion or timeout.
+    pub async fn exec(
+        &mut self,
+        path: &str,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<GuestExecResult, HypervisorError> {
+        let pid = u64::from(self.start_exec(path, args).await?);
         let deadline = Instant::now() + timeout;
 
         loop {
@@ -395,6 +400,50 @@ impl QgaClient {
         self.request("guest-file-close", Some(json!({ "handle": handle })))
             .await
             .map(|_| ())
+    }
+}
+
+#[async_trait]
+impl GuestSession for QgaClient {
+    async fn read_small_file(
+        &mut self,
+        guest_path: &str,
+        max_bytes: usize,
+    ) -> Result<Vec<u8>, HypervisorError> {
+        QgaClient::read_small_file(self, guest_path, max_bytes).await
+    }
+
+    async fn write_bytes(&mut self, guest_path: &str, bytes: &[u8]) -> Result<(), HypervisorError> {
+        QgaClient::write_bytes(self, guest_path, bytes).await
+    }
+
+    async fn write_file_from_path(
+        &mut self,
+        guest_path: &str,
+        host_path: &Path,
+    ) -> Result<(), HypervisorError> {
+        QgaClient::write_file_from_path(self, guest_path, host_path).await
+    }
+
+    async fn download_file(
+        &mut self,
+        guest_path: &str,
+        host_path: &Path,
+    ) -> Result<(), HypervisorError> {
+        QgaClient::download_file(self, guest_path, host_path).await
+    }
+
+    async fn exec(
+        &mut self,
+        path: &str,
+        args: &[String],
+        timeout: Duration,
+    ) -> Result<GuestExecResult, HypervisorError> {
+        QgaClient::exec(self, path, args, timeout).await
+    }
+
+    async fn spawn(&mut self, path: &str, args: &[String]) -> Result<u32, HypervisorError> {
+        self.start_exec(path, args).await
     }
 }
 

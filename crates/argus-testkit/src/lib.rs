@@ -389,6 +389,7 @@ impl Hypervisor for FakeHypervisor {
         self.record("provision");
         Ok(VmHandle {
             analysis_id: analysis.id,
+            profile: analysis.profile.clone(),
             run_key: format!("{}-{}", analysis.id, analysis.attempts),
             run_dir: std::env::temp_dir()
                 .join("argus-fake")

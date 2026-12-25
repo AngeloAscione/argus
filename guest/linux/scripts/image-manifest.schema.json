@@ -1,0 +1,190 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://argus.invalid/schemas/linux-golden-image-manifest-1.0.json",
+  "title": "ARGUS Linux Golden Image Manifest",
+  "description": "Provenance manifest emitted by guest/linux/scripts/manifest.sh after a Debian 12 genericcloud QEMU build.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "manifest_type",
+    "generated_at_utc",
+    "guest_profile",
+    "image_id",
+    "image",
+    "lock",
+    "base_image",
+    "qemu",
+    "artifacts",
+    "configs",
+    "expected_guest_marker",
+    "guest_marker",
+    "builder"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "manifest_type": { "const": "argus.linux_golden_image.manifest" },
+    "generated_at_utc": { "type": "string", "format": "date-time" },
+    "guest_profile": { "const": "linux-debian-minimal" },
+    "image_id": { "$ref": "#/$defs/imageId" },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filename",
+        "format",
+        "size_bytes",
+        "virtual_size_bytes",
+        "sha256",
+        "read_only"
+      ],
+      "properties": {
+        "filename": { "type": "string", "minLength": 1 },
+        "format": { "type": "string", "enum": ["qcow2"] },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "virtual_size_bytes": { "type": ["integer", "null"], "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "read_only": { "type": "boolean" }
+      }
+    },
+    "lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["filename", "sha256", "schema_version"],
+      "properties": {
+        "filename": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "schema_version": { "const": "1.0" }
+      }
+    },
+    "base_image": {
+      "type": "object",
+      "required": [
+        "family",
+        "codename",
+        "architecture",
+        "version",
+        "file",
+        "source_url",
+        "sha256"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "family": { "type": "string", "minLength": 1 },
+        "codename": { "type": "string", "minLength": 1 },
+        "architecture": { "const": "x86_64" },
+        "version": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "source_url": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    },
+    "qemu": {
+      "type": "object",
+      "required": ["host_version", "binary", "binary_sha256"],
+      "additionalProperties": true,
+      "properties": {
+        "host_version": { "type": "string", "minLength": 1 },
+        "binary": { "type": "string", "minLength": 1 },
+        "binary_sha256": { "$ref": "#/$defs/nullableSha256" }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "required": ["frida_server", "argus_launcher"],
+      "additionalProperties": false,
+      "properties": {
+        "frida_server": { "$ref": "#/$defs/artifact" },
+        "argus_launcher": { "$ref": "#/$defs/artifact" }
+      }
+    },
+    "configs": {
+      "type": "object",
+      "required": [
+        "argus_frida_unit",
+        "argus_audit_rules",
+        "argus_sysctl",
+        "provision_script",
+        "cloud_init_user_data",
+        "cloud_init_meta_data",
+        "cloud_init_network_config"
+      ],
+      "additionalProperties": { "$ref": "#/$defs/config" },
+      "properties": {
+        "argus_frida_unit": { "$ref": "#/$defs/config" },
+        "argus_audit_rules": { "$ref": "#/$defs/config" },
+        "argus_sysctl": { "$ref": "#/$defs/config" },
+        "provision_script": { "$ref": "#/$defs/config" },
+        "cloud_init_user_data": { "$ref": "#/$defs/config" },
+        "cloud_init_meta_data": { "$ref": "#/$defs/config" },
+        "cloud_init_network_config": { "$ref": "#/$defs/config" }
+      }
+    },
+    "expected_guest_marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["image_id", "lock_sha256", "image_id_file", "marker_file"],
+      "properties": {
+        "image_id": { "$ref": "#/$defs/imageId" },
+        "lock_sha256": { "$ref": "#/$defs/sha256" },
+        "image_id_file": { "const": "/var/lib/argus/image-id.txt" },
+        "marker_file": { "const": "/var/lib/argus/image-marker.json" }
+      }
+    },
+    "guest_marker": {
+      "description": "Copy of /var/lib/argus/image-marker.json read during smoke testing (guest_marker.json); null when --skip-smoke-test was used.",
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "required": ["schema_version", "type", "image_id", "built_at_utc", "lock_sha256"],
+          "properties": {
+            "schema_version": { "const": "1.0" },
+            "type": { "const": "argus.linux_golden_image.marker" },
+            "image_id": { "$ref": "#/$defs/imageId" },
+            "built_at_utc": { "type": "string", "format": "date-time" },
+            "lock_sha256": { "$ref": "#/$defs/sha256" }
+          }
+        }
+      ]
+    },
+    "builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["qemu_version", "source_commit"],
+      "properties": {
+        "qemu_version": { "type": "string", "minLength": 1 },
+        "source_commit": { "type": ["string", "null"] }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "nullableSha256": {
+      "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/sha256" }]
+    },
+    "imageId": { "type": "string", "pattern": "^argus-linux-x86_64-[0-9a-f]{16}$" },
+    "artifact": {
+      "type": "object",
+      "required": ["version", "file", "sha256"],
+      "additionalProperties": true,
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "source": { "type": "string" }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": ["version", "source", "file", "sha256"],
+      "additionalProperties": true,
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "source": { "type": "string", "minLength": 1 },
+        "file": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

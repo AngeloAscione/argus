@@ -42,7 +42,7 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 ### Fuori scope (prima release)
 
 - Sandbox kernel-level, bare-metal, hypervisor diversi da KVM/QEMU.
-- Guest Linux/macOS/Android.
+- Guest macOS/Android (Linux Debian e Windows sono supportati; l'architettura `GuestAdapter` è pronta per altri sistemi).
 - Classificazione ML dei campioni, decompilazione, analisi statica avanzata.
 - Multi-tenancy SaaS, orchestrazione multi-cluster.
 - Egress reale verso Internet per campioni non fidati (vietato).
@@ -56,9 +56,9 @@ Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3 — Hypervisor e Gold
 |---|---|---|
 | M0 | Workspace Rust, toolchain, CI, docs, ADR, versioning | Base pronta |
 | M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API submit/status/cancel, worker core | Base pronta |
-| M2 | Hypervisor QEMU/KVM, overlay, QMP/QGA, rete isolata, cleanup, reconciler | Base pronta e verificata su KVM/QEMU locale |
-| M3 | Pipeline Golden Image Windows: Packer, autounattend, provisioning, Sysmon, Frida, launcher | Base pronta; build Windows da eseguire su host laboratorio con ISO/artefatti |
-| M4 | Analisi E2E benigna con Sysmon e report | Pianificato |
+| M2 | Hypervisor QEMU/KVM con `GuestAdapter` estensibile (Linux/Windows), overlay, QMP/QGA, rete isolata, cleanup, reconciler | Base pronta e verificata su KVM/QEMU locale |
+| M3 | Golden Image: Linux Debian 12 minimal (primaria) + Windows pipeline (secondaria) | Linux: pipeline, build, smoke test ed E2E verificati su host KVM; Windows: pipeline pronta, build su host laboratorio |
+| M4 | Analisi E2E benigna con artefatti e report; worker reale | Pianificato |
 | M5 | Cattura rete e trace Frida dettagliate | Pianificato |
 | M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
 | M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
@@ -75,7 +75,7 @@ flowchart LR
   W[argus-worker] -->|claim con lease| DB
   W --> H[argus-hypervisor]
   H --> Q[QEMU/KVM + overlay qcow2]
-  Q --> G[Windows Golden Image read-only]
+  Q --> G[Guest Golden Image read-only: Linux primary / Windows secondary]
   W --> C[argus-collectors]
   C --> A[argus-analysis]
   A --> R[argus-report]
@@ -106,10 +106,11 @@ Dettagli in [`docs/architecture.md`](docs/architecture.md).
 
 - CPU x86_64 con virtualizzazione hardware (**KVM**) e, se il laboratorio è esso stesso una VM, nested virtualization abilitata.
 - Kernel Linux con KVM, **QEMU/KVM**, `qemu-img`; M2 usa `-machine q35,accel=kvm`, QMP/QGA e `filter-dump` di QEMU per il PCAP, senza `tcpdump` di sistema.
-- Per costruire la Golden Image (M3): Packer >= 1.10 con plugin QEMU >= 1.1.3, `genisoimage`/`mkisofs`/`xorriso`, `jq`, `sha256sum`, `socat`, Windows ISO, `virtio-win` ISO e artefatti pinned (Sysmon, Frida, launcher).
+- Per costruire la Golden Image Linux (M3 primaria): Debian 12 genericcloud qcow2, Frida server Linux 17.x, launcher Rust statico (`x86_64-unknown-linux-musl`), `xorriso`/`genisoimage`/`mkisofs`, `jq`, `sha256sum`, `socat`; il guest usa cloud-init + bash (nessun PowerShell/Packer).
+- Per la Golden Image Windows (M3 secondaria): Packer >= 1.10 con plugin QEMU >= 1.1.3, Windows ISO, `virtio-win` ISO e artefatti pinned (Sysmon, Frida, launcher).
 - Almeno 8 GB di RAM (16 GB consigliati) e disco SSD con spazio per Golden Image, overlay e artefatti; ogni run deve avere quota esplicita.
-- **Windows 10/11 x64** ISO e driver `virtio-win` forniti separatamente dall'operatore: **non sono ridistribuiti** nel repository.
-- Tool versionati e documentati nella Golden Image: Sysmon + configurazione XML, Frida server, QEMU Guest Agent, launcher/agente Rust, configurazione di rete.
+- **Debian 12 genericcloud x86_64** qcow2, **Frida server Linux**, launcher Rust statico e version lock forniti dall'operatore per il profilo Linux; **Windows ISO**, `virtio-win`, Sysmon e Frida Windows per il profilo secondario: **non sono ridistribuiti** nel repository.
+- Tool versionati e documentati nella Golden Image: QEMU Guest Agent, Frida server, launcher Rust, auditd (Linux) / Sysmon (Windows), configurazione di rete.
 - PostgreSQL 16+ e ambiente Linux con `nftables`/namespace/bridge per l'isolamento di rete.
 - Host dedicato: il malware va eseguito **solo** su una macchina di laboratorio isolata, mai su workstation o runner CI.
 
@@ -126,7 +127,7 @@ ARGUS tratta la riproducibilità come requisito di progetto, non come dettaglio 
 
 1. **Toolchain bloccata:** `rust-toolchain.toml` fissa Rust 1.100.1; `Cargo.lock` è versionato; le dependency policy sono verificate con `cargo-deny`.
 2. **Versione semantica unica:** tutti i crate ereditano la versione workspace (`[workspace.package] version`); le release seguono **Semantic Versioning 2.0.0** e il changelog è in [`CHANGELOG.md`](CHANGELOG.md). Vedi [`docs/versioning.md`](docs/versioning.md).
-3. **Golden Image riproducibile (M3):** build dichiarativa (Packer/autounattend/PowerShell) da ISO + driver virtio; output immutabile con manifest contenente hash dell'ISO, build Windows, versioni di QEMU/Sysmon/Frida/agente, hash della configurazione Sysmon e SHA-256 dell'immagine. L'immagine non è nel repository.
+3. **Golden Image riproducibile (M3):** Linux: base Debian 12 genericcloud pinned by SHA-256 + cloud-init/provisioning bash + manifest con hash di base image, QEMU, Frida, launcher e configurazioni; Windows: Packer/autounattend/PowerShell da ISO + virtio-win con manifest dedicato. Le immagini non sono nel repository.
 4. **Provenienza per ogni analisi:** il report registra `analysis_id`, hash del campione, hash/ID immagine, hash della configurazione redatta, versioni dei tool/worker, timestamp UTC, modalità di rete, flag di troncamento e SHA-256 di ogni artefatto.
 5. **Artefatti immutabili:** object store content-addressed; manifest atomico; nessuna modifica dopo la finalizzazione; nessun path filesystem esposto dall'API.
 6. **Ambiente di test deterministico:** test unitari e di integrazione con fake hypervisor/collector; golden test su fixture sanificate; E2E solo su host KVM con campione benigno e immagine verificata.
@@ -201,20 +202,43 @@ Endpoint M1:
 
 ### Golden Image (M3)
 
-La pipeline completa è in [`guest/windows/`](guest/windows/README.md):
+#### Linux Debian — profilo primario (`linux-debian-minimal`)
+
+La pipeline è in [`guest/linux/`](guest/linux/README.md). Tutto è bash/cloud-init lato host/guest; nessun Packer o PowerShell.
 
 ```bash
-cd guest/windows
-scripts/prepare-artifacts.sh --help
-scripts/build.sh --help
-scripts/smoke-test.sh --help
+cd guest/linux
+
+# 1. Compilare il launcher statico
+( cd argus-launcher && rustup target add x86_64-unknown-linux-musl && cargo build --release --target x86_64-unknown-linux-musl )
+cp argus-launcher/target/x86_64-unknown-linux-musl/release/argus-launcher /srv/argus/inputs/linux/artifacts/argus-launcher
+
+# 2. Preparare il lock (copia template, imposta base_image.version e qemu.host_version)
+cp versions.lock.json /srv/argus/inputs/linux/artifacts/versions.lock.json
+$EDITOR /srv/argus/inputs/linux/artifacts/versions.lock.json
+
+scripts/prepare-artifacts.sh --fill \
+  --artifacts-dir /srv/argus/inputs/linux/artifacts \
+  --base-image    /srv/argus/inputs/linux/debian-12-genericcloud-amd64.qcow2 \
+  --qemu-binary   /usr/bin/qemu-system-x86_64
+
+scripts/prepare-artifacts.sh \
+  --artifacts-dir /srv/argus/inputs/linux/artifacts \
+  --base-image    /srv/argus/inputs/linux/debian-12-genericcloud-amd64.qcow2
+
+# 3. Build + smoke test + manifest
+scripts/build.sh \
+  --artifacts-dir /srv/argus/inputs/linux/artifacts \
+  --base-image    /srv/argus/inputs/linux/debian-12-genericcloud-amd64.qcow2 \
+  --output-dir    /srv/argus/golden/linux \
+  --qemu-binary   /usr/bin/qemu-system-x86_64
 ```
 
-- Script host-side: `guest/windows/scripts/*.sh` (bash, eseguiti sull'host Linux).
-- Provisioning guest-side: `guest/windows/provisioning/*.ps1`, eseguiti **dentro Windows** al primo logon da `Autounattend.xml`; non richiedono PowerShell sull'host.
-- Build Packer/autounattend, Sysmon config, Frida trace, launcher Rust e manifest/schema in `guest/windows/`.
-- Windows ISO, virtio-win ISO, Sysmon, Frida e `argus-launcher.exe` sono input dell'operatore, mai committati.
-- La build Windows reale deve essere eseguita su un host laboratorio con KVM, Packer e gli artefatti; in questo ambiente non sono stati eseguiti Packer né provisioning Windows.
+Output: `argus-linux-golden.qcow2` (0444), `image-manifest.json`, `.sha256`, `guest-marker.json`. Il profilo Linux usa QGA, Frida 17.x, `argus` non privilegiato, `auditd` e launcher Rust statico.
+
+#### Windows — profilo secondario (`windows-10-default`)
+
+La pipeline Packer/autounattend/PowerShell è in [`guest/windows/`](guest/windows/README.md). Gli script `.ps1` sono eseguiti **dentro la VM Windows**; sull'host Linux si usano solo `guest/windows/scripts/*.sh`. Richiede host laboratorio con Packer, Windows ISO, virtio-win, Sysmon, Frida e launcher Windows pinned; la build Windows non è stata eseguita in questo ambiente.
 
 ## Struttura del repository
 
@@ -235,7 +259,7 @@ argus_rust/
 ├── crates/
 │   ├── argus-domain/         # tipi puri, stato, ID, errori
 │   ├── argus-config/         # configurazione tipizzata e validazione
-│   ├── argus-hypervisor/     # QEMU/KVM, QMP, QGA/launcher, overlay, rete
+│   ├── argus-hypervisor/     # QEMU/KVM, QMP, QGA, GuestAdapter Linux/Windows, overlay, rete
 │   ├── argus-collectors/     # Sysmon EVTX, Frida, PCAP
 │   ├── argus-analysis/       # normalizzazione, correlazione, regole, IOC
 │   ├── argus-report/         # report versionato, manifest, STIX
@@ -252,7 +276,8 @@ argus_rust/
 │   ├── operations.md
 │   ├── versioning.md
 │   └── adr/
-├── guest/windows/            # pipeline Golden Image (M3): packer, provisioning, launcher, scripts
+├── guest/linux/              # pipeline Golden Image Debian 12 (primaria): cloud-init, launcher, scripts
+├── guest/windows/            # pipeline Golden Image Windows (secondaria): packer, provisioning, launcher, scripts
 ├── web/                      # frontend Rust/WASM (M7)
 ├── fixtures/                 # sole fixture sintetiche/benigne sanificate
 ├── deploy/                   # systemd, nftables, container

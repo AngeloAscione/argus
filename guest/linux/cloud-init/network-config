@@ -1,0 +1,11 @@
+# Build-time DHCP configuration for QEMU user-mode networking (no restrict=on
+# during image build, because apt-get needs Internet access). The runtime NIC
+# configuration (eth0 + DHCP, net.ifnames=0) is persisted by provision.sh.
+version: 2
+ethernets:
+  argus-nic:
+    match:
+      name: "e*"
+    dhcp4: true
+    dhcp6: false
+    optional: true

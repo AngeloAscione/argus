@@ -304,7 +304,9 @@ scripts/manifest.sh --image /srv/argus/golden/output/argus-windows-golden.qcow2 
    wipes disk 0, creates one active NTFS primary partition (BIOS boot), and
    installs `IMAGE/INDEX 1`. Windows 11 hardware Check bypass registry keys are
    included; they are ignored on Windows 10.
-3. OOBE is skipped; locale/timezone are `en-US` / `UTC`. Accounts:
+3. OOBE is skipped; locale/timezone are `it-IT` / `UTC` (matching the Italian
+   Windows 10 Enterprise Evaluation ISO; change the language tags in
+   `Autounattend.xml` for another locale). Accounts:
    `argusbuild` (Administrator, build/provisioning) and `argus` (standard
    user, never in Administrators). AutoLogon first uses `argusbuild`.
 4. First logon runs `provision.ps1` from the ARGUS_PROV CD, located by scanning

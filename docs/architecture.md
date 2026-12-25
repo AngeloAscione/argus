@@ -36,7 +36,7 @@ flowchart LR
   W[argus-worker] -->|claim with lease| DB
   W --> H[argus-hypervisor]
   H --> Q[QEMU/KVM + qcow2 overlay]
-  Q --> G[Windows golden image read-only]
+  Q --> G[Guest golden image read-only: Linux / Windows]
   W --> C[argus-collectors]
   C --> A[argus-analysis]
   A --> R[argus-report]
@@ -50,7 +50,7 @@ flowchart LR
 |---|---|
 | `argus-domain` | Pure IDs, lifecycle state machine, normalized events, findings, domain errors |
 | `argus-config` | Typed TOML configuration, validation, redaction, profile settings |
-| `argus-hypervisor` | `Hypervisor` port and QEMU/KVM backend: overlay, QMP, QGA/launcher, per-run network, cleanup |
+| `argus-hypervisor` | `Hypervisor` port, OS-agnostic QEMU/KVM core (overlay, QMP, QGA, network, cleanup), and `GuestAdapter` implementations for Linux and Windows |
 | `argus-collectors` | Sysmon EVTX, Frida client/guest script, PCAP capture/parsing |
 | `argus-analysis` | Normalization, process tree via ProcessGuid, correlation, rules, IOC, ATT&CK |
 | `argus-report` | Versioned report schema, manifest, NDJSON artifact refs, STIX 2.1 |
@@ -110,22 +110,39 @@ a sample that may already have run is never silently retried.
   `QemuHypervisor` creates per-run qcow2 overlays, launches QEMU with
   `-machine q35,accel=kvm -cpu host`, speaks QMP over a Unix socket, and cleans
   up by QMP `quit`, child wait/kill, and run-directory removal.
+- **Guest adapters:** OS-specific behavior lives behind
+  `argus_hypervisor::guest::GuestAdapter` (selected by `analysis.profile` from
+  `qemu.profiles`): marker and sample paths, checksum command, suspended
+  launch/resume/result handshake, and artifact export. The core never hardcodes
+  Windows or Linux paths/commands. New operating systems are added by
+  implementing `GuestAdapter` and registering a module/profile; external
+  adapters can be injected with `QemuHypervisor::with_adapters`. See
+  [`adr/0008-guest-adapters.md`](adr/0008-guest-adapters.md).
 - **Network:** M2 uses QEMU user-mode networking with `restrict=on`
   (`-netdev user,id=argusnet,restrict=on,...`), which blocks guest→host and
   guest→Internet traffic. The only explicit forwarding rule is
   `hostfwd=tcp:127.0.0.1:<ephemeral>-:27042` for the guest Frida server. Traffic
   is captured by QEMU `filter-dump` into the per-run `traffic.pcap`.
-- **Guest I/O:** QEMU Guest Agent over virtio-serial for service operations. The
-  sample is never executed directly by QGA: QGA writes `C:\ProgramData\ARGUS\run\job.json`
-  and triggers the `ArgusLauncher` scheduled task, which runs as the
-  non-privileged `argus` user, starts the sample suspended, writes
-  `started.json` with the PID, waits for `resume.flag`, enforces the timeout,
-  and writes `result.json`.
+- **Guest I/O:** QEMU Guest Agent over virtio-serial for service operations,
+  exposed to adapters through the minimal `GuestSession` interface. The sample
+  is never executed directly by QGA.
+  - **Linux (default profile `linux-debian-minimal`):** QGA writes
+    `/var/lib/argus/run/job.json` and spawns
+    `/usr/sbin/runuser -u argus -- /opt/argus/argus-launcher`; the launcher runs
+    as the non-privileged `argus` user, starts the sample suspended, writes
+    `started.json`, waits for `resume.flag`, resumes, enforces the timeout, and
+    writes `result.json`. The adapter also collects
+    `/var/log/audit/audit.log` and the hypervisor core adds `traffic.pcap`.
+  - **Windows (profile `windows-10-default`):** QGA writes
+    `C:\ProgramData\ARGUS\run\job.json` and triggers the `ArgusLauncher`
+    scheduled task running as the standard `argus` user; the same
+    job/started/resume/result handshake applies, and Sysmon EVTX is collected.
 - **Frida:** same non-privileged guest user as the sample; host reaches port
   27042 only through the per-run loopback forwarding rule.
 - **Golden image:** immutable backing file, integrity checked before use, manifest
-  recorded in every report; the guest marker `C:\ProgramData\ARGUS\image-id.txt`
-  is checked during readiness.
+  recorded in every report; the adapter image marker (`/var/lib/argus/image-id.txt`
+  on Linux, `C:\ProgramData\ARGUS\image-id.txt` on Windows) is checked during
+  readiness.
 
 ## Network modes
 

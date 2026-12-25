@@ -54,6 +54,40 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 - Integration tests use `ARGUS_TEST_DATABASE_URL` by default; a development-only
   `ARGUS_TEST_EMBEDDED=1` fallback starts an ephemeral PostgreSQL.
+- Refactored `argus-hypervisor` around an extensible `GuestAdapter` /
+  `GuestSession` boundary (ADR-0008). The QEMU/QMP/QGA/network/cleanup core is
+  now OS-agnostic; Linux and Windows adapters live in
+  `argus-hypervisor::guest`; external adapters can be injected with
+  `QemuHypervisor::with_adapters`.
+- `QemuConfig` now defines named `profiles` (`adapter`, `golden_image`,
+  `memory_mb`, `vcpus`, `extra_qemu_args`, `settings`); `ArgusConfig` adds
+  `default_profile` (Linux Debian by default) and `ARGUS_DEFAULT_PROFILE`.
+  `ARGUS_GOLDEN_IMAGE`, `ARGUS_VM_MEMORY_MB`, `ARGUS_VM_VCPUS` apply to the
+  default profile.
+- `VmHandle` carries the selected profile. The API accepts an optional multipart
+  `profile` field and rejects unknown profiles; default profile comes from
+  config.
+- Hypervisor core collects `traffic.pcap` generically in addition to
+  adapter-specific artifacts; Linux collects `audit.log`.
+- Added Linux `GuestAdapter` (sha256sum verification, chmod, runuser + launcher
+  handshake, audit log export) and a real-image E2E test gated by
+  `ARGUS_TEST_LINUX_IMAGE`.
+
+### Added (M3 Linux)
+
+- `guest/linux/` Debian 12 bookworm genericcloud Golden Image pipeline:
+  cloud-init NoCloud seed + guest-side bash provisioning, QGA, Frida 17.32.3
+  systemd unit as `argus`, auditd baseline, sysctl ptrace setting, static Rust
+  `argus-launcher` crate with tests, version lock, host-side bash
+  prepare/build/manifest/smoke scripts, and image manifest/marker schemas.
+- Linux Golden Image verified end-to-end on a KVM host: read-only Debian 12
+  qcow2 built with the NoCloud seed attached as a read-only virtio disk,
+  provisioning (QGA, auditd baseline, Frida, network pinning, cloud-init
+  marker), clone smoke test with `restrict=on` and loopback Frida `hostfwd`,
+  and `linux_e2e` (sample transfer, launch/resume, PCAP + audit log collection,
+  cleanup).
+- `docs/adr/0008-guest-adapters.md`, updated architecture and guest-image
+  documentation for Linux primary / Windows secondary profiles.
 
 ## [0.1.0] - 2026-12-24
 

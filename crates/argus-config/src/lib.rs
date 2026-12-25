@@ -2,9 +2,10 @@
 //!
 //! Configuration is loaded from TOML and validated before any service starts.
 //! Secrets are deliberately not part of this crate; API keys are supplied via
-//! environment variables by the service entrypoint.
+//! environment variables by the service entrypoints.
 
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -37,34 +38,30 @@ pub const DEFAULT_COLLECT_TIMEOUT_SECONDS: u64 = 120;
 pub const DEFAULT_QEMU_BINARY: &str = "qemu-system-x86_64";
 /// Default qemu-img binary.
 pub const DEFAULT_QEMU_IMG_BINARY: &str = "qemu-img";
-/// Default golden image path inside the data directory.
-pub const DEFAULT_GOLDEN_IMAGE: &str = "/var/lib/argus/images/windows-10-x64.qcow2";
-/// Default guest memory in MiB.
-pub const DEFAULT_VM_MEMORY_MB: u32 = 4096;
-/// Default guest vCPU count.
-pub const DEFAULT_VM_VCPUS: u8 = 2;
 /// Default QMP/QGA request timeout in seconds.
 pub const DEFAULT_QMP_TIMEOUT_SECONDS: u64 = 30;
 /// Default ready polling interval in milliseconds.
 pub const DEFAULT_READY_POLL_INTERVAL_MS: u64 = 250;
 /// Default guest Frida server port.
 pub const DEFAULT_FRIDA_GUEST_PORT: u16 = 27042;
-/// Default Windows scheduled task that runs the analysis launcher.
-pub const DEFAULT_LAUNCHER_TASK_NAME: &str = "ArgusLauncher";
-/// Default guest job file path.
-pub const DEFAULT_LAUNCHER_JOB_PATH: &str = r"C:\ProgramData\ARGUS\run\job.json";
-/// Default guest started file path.
-pub const DEFAULT_LAUNCHER_STARTED_PATH: &str = r"C:\ProgramData\ARGUS\run\started.json";
-/// Default guest resume flag path.
-pub const DEFAULT_LAUNCHER_RESUME_PATH: &str = r"C:\ProgramData\ARGUS\run\resume.flag";
-/// Default guest result file path.
-pub const DEFAULT_LAUNCHER_RESULT_PATH: &str = r"C:\ProgramData\ARGUS\run\result.json";
-/// Default guest sample path.
-pub const DEFAULT_GUEST_SAMPLE_PATH: &str = r"C:\Users\Public\Downloads\argus-sample.bin";
-/// Default guest image marker path.
-pub const DEFAULT_IMAGE_MARKER_PATH: &str = r"C:\ProgramData\ARGUS\image-id.txt";
-/// Default guest Sysmon export path.
-pub const DEFAULT_SYSMON_EXPORT_PATH: &str = r"C:\ProgramData\ARGUS\out\sysmon.evtx";
+/// Default profile used when a submission does not select one.
+pub const DEFAULT_DEFAULT_PROFILE: &str = "linux-debian-minimal";
+/// Default Linux guest profile name.
+pub const DEFAULT_PROFILE_LINUX: &str = "linux-debian-minimal";
+/// Default Windows guest profile name.
+pub const DEFAULT_PROFILE_WINDOWS: &str = "windows-10-default";
+/// Default Linux golden image path.
+pub const DEFAULT_LINUX_GOLDEN_IMAGE: &str = "/var/lib/argus/images/linux-debian-minimal.qcow2";
+/// Default Windows golden image path.
+pub const DEFAULT_WINDOWS_GOLDEN_IMAGE: &str = "/var/lib/argus/images/windows-10-x64.qcow2";
+/// Default Linux guest memory in MiB.
+pub const DEFAULT_LINUX_VM_MEMORY_MB: u32 = 1024;
+/// Default Linux guest vCPU count.
+pub const DEFAULT_LINUX_VM_VCPUS: u8 = 1;
+/// Default Windows guest memory in MiB.
+pub const DEFAULT_WINDOWS_VM_MEMORY_MB: u32 = 4096;
+/// Default Windows guest vCPU count.
+pub const DEFAULT_WINDOWS_VM_VCPUS: u8 = 2;
 
 /// Errors produced while loading or validating configuration.
 #[derive(Debug, Error)]
@@ -88,6 +85,100 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+/// Configuration for one named guest profile.
+///
+/// `adapter` selects the guest-specific adapter in `argus-hypervisor` (for
+/// example `linux` or `windows`). `extra_qemu_args` and `settings` are
+/// adapter-specific escape hatches so new operating systems can be added
+/// without changing the hypervisor core.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuestProfileConfig {
+    /// Guest adapter kind (`linux`, `windows`, ...).
+    pub adapter: String,
+    /// Read-only golden image backing file for this profile.
+    pub golden_image: PathBuf,
+    /// Guest memory in MiB.
+    pub memory_mb: u32,
+    /// Guest vCPU count.
+    pub vcpus: u8,
+    /// Additional QEMU arguments appended to the base command.
+    #[serde(default)]
+    pub extra_qemu_args: Vec<String>,
+    /// Adapter-specific string settings (paths, command names, ...).
+    #[serde(default)]
+    pub settings: BTreeMap<String, String>,
+}
+
+impl GuestProfileConfig {
+    /// Validates profile invariants.
+    pub fn validate(&self, name: &str) -> Result<(), ConfigError> {
+        if self.adapter.trim().is_empty() {
+            return Err(ConfigError::Invalid(format!(
+                "qemu.profiles.{name}.adapter must not be empty"
+            )));
+        }
+        if self.golden_image.as_os_str().is_empty() {
+            return Err(ConfigError::Invalid(format!(
+                "qemu.profiles.{name}.golden_image must not be empty"
+            )));
+        }
+        if self.memory_mb < 128 {
+            return Err(ConfigError::Invalid(format!(
+                "qemu.profiles.{name}.memory_mb must be at least 128"
+            )));
+        }
+        if self.vcpus == 0 {
+            return Err(ConfigError::Invalid(format!(
+                "qemu.profiles.{name}.vcpus must be greater than zero"
+            )));
+        }
+        for argument in &self.extra_qemu_args {
+            if argument.is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "qemu.profiles.{name}.extra_qemu_args must not contain empty entries"
+                )));
+            }
+        }
+        for (key, value) in &self.settings {
+            if key.trim().is_empty() || value.trim().is_empty() {
+                return Err(ConfigError::Invalid(format!(
+                    "qemu.profiles.{name}.settings entries must be non-empty"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Returns the built-in guest profiles: Linux (default) and Windows.
+pub fn default_profiles() -> BTreeMap<String, GuestProfileConfig> {
+    BTreeMap::from([
+        (
+            DEFAULT_PROFILE_LINUX.to_string(),
+            GuestProfileConfig {
+                adapter: "linux".into(),
+                golden_image: PathBuf::from(DEFAULT_LINUX_GOLDEN_IMAGE),
+                memory_mb: DEFAULT_LINUX_VM_MEMORY_MB,
+                vcpus: DEFAULT_LINUX_VM_VCPUS,
+                extra_qemu_args: Vec::new(),
+                settings: BTreeMap::new(),
+            },
+        ),
+        (
+            DEFAULT_PROFILE_WINDOWS.to_string(),
+            GuestProfileConfig {
+                adapter: "windows".into(),
+                golden_image: PathBuf::from(DEFAULT_WINDOWS_GOLDEN_IMAGE),
+                memory_mb: DEFAULT_WINDOWS_VM_MEMORY_MB,
+                vcpus: DEFAULT_WINDOWS_VM_VCPUS,
+                extra_qemu_args: Vec::new(),
+                settings: BTreeMap::new(),
+            },
+        ),
+    ])
+}
+
 /// QEMU/KVM hypervisor configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -96,34 +187,14 @@ pub struct QemuConfig {
     pub binary: PathBuf,
     /// qemu-img binary path or name.
     pub img_binary: PathBuf,
-    /// Read-only golden image backing file.
-    pub golden_image: PathBuf,
-    /// Guest memory in MiB.
-    pub memory_mb: u32,
-    /// Guest vCPU count.
-    pub vcpus: u8,
     /// QMP/QGA request timeout in seconds.
     pub qmp_timeout_seconds: u64,
     /// Polling interval while waiting for guest readiness.
     pub ready_poll_interval_ms: u64,
     /// Guest Frida server port.
     pub frida_guest_port: u16,
-    /// Windows scheduled task name for the launcher.
-    pub launcher_task_name: String,
-    /// Guest path of the launcher job JSON.
-    pub launcher_job_path: String,
-    /// Guest path of the launcher started JSON.
-    pub launcher_started_path: String,
-    /// Guest path of the launcher resume flag.
-    pub launcher_resume_path: String,
-    /// Guest path of the launcher result JSON.
-    pub launcher_result_path: String,
-    /// Guest path where the sample is written.
-    pub guest_sample_path: String,
-    /// Guest path of the image identity marker.
-    pub image_marker_path: String,
-    /// Guest path of the exported Sysmon EVTX file.
-    pub sysmon_export_path: String,
+    /// Named guest profiles. Each profile selects an adapter and golden image.
+    pub profiles: BTreeMap<String, GuestProfileConfig>,
 }
 
 impl Default for QemuConfig {
@@ -131,20 +202,10 @@ impl Default for QemuConfig {
         Self {
             binary: PathBuf::from(DEFAULT_QEMU_BINARY),
             img_binary: PathBuf::from(DEFAULT_QEMU_IMG_BINARY),
-            golden_image: PathBuf::from(DEFAULT_GOLDEN_IMAGE),
-            memory_mb: DEFAULT_VM_MEMORY_MB,
-            vcpus: DEFAULT_VM_VCPUS,
             qmp_timeout_seconds: DEFAULT_QMP_TIMEOUT_SECONDS,
             ready_poll_interval_ms: DEFAULT_READY_POLL_INTERVAL_MS,
             frida_guest_port: DEFAULT_FRIDA_GUEST_PORT,
-            launcher_task_name: DEFAULT_LAUNCHER_TASK_NAME.into(),
-            launcher_job_path: DEFAULT_LAUNCHER_JOB_PATH.into(),
-            launcher_started_path: DEFAULT_LAUNCHER_STARTED_PATH.into(),
-            launcher_resume_path: DEFAULT_LAUNCHER_RESUME_PATH.into(),
-            launcher_result_path: DEFAULT_LAUNCHER_RESULT_PATH.into(),
-            guest_sample_path: DEFAULT_GUEST_SAMPLE_PATH.into(),
-            image_marker_path: DEFAULT_IMAGE_MARKER_PATH.into(),
-            sysmon_export_path: DEFAULT_SYSMON_EXPORT_PATH.into(),
+            profiles: default_profiles(),
         }
     }
 }
@@ -158,21 +219,6 @@ impl QemuConfig {
         if self.img_binary.as_os_str().is_empty() {
             return Err(ConfigError::Invalid(
                 "qemu.img_binary must not be empty".into(),
-            ));
-        }
-        if self.golden_image.as_os_str().is_empty() {
-            return Err(ConfigError::Invalid(
-                "qemu.golden_image must not be empty".into(),
-            ));
-        }
-        if self.memory_mb < 128 {
-            return Err(ConfigError::Invalid(
-                "qemu.memory_mb must be at least 128".into(),
-            ));
-        }
-        if self.vcpus == 0 {
-            return Err(ConfigError::Invalid(
-                "qemu.vcpus must be greater than zero".into(),
             ));
         }
         if self.qmp_timeout_seconds == 0 {
@@ -190,23 +236,25 @@ impl QemuConfig {
                 "qemu.frida_guest_port must be greater than zero".into(),
             ));
         }
-        for (name, value) in [
-            ("launcher_task_name", &self.launcher_task_name),
-            ("launcher_job_path", &self.launcher_job_path),
-            ("launcher_started_path", &self.launcher_started_path),
-            ("launcher_resume_path", &self.launcher_resume_path),
-            ("launcher_result_path", &self.launcher_result_path),
-            ("guest_sample_path", &self.guest_sample_path),
-            ("image_marker_path", &self.image_marker_path),
-            ("sysmon_export_path", &self.sysmon_export_path),
-        ] {
-            if value.trim().is_empty() {
-                return Err(ConfigError::Invalid(format!(
-                    "qemu.{name} must not be empty"
-                )));
+        if self.profiles.is_empty() {
+            return Err(ConfigError::Invalid(
+                "qemu.profiles must define at least one guest profile".into(),
+            ));
+        }
+        for (name, profile) in &self.profiles {
+            if name.trim().is_empty() {
+                return Err(ConfigError::Invalid(
+                    "qemu.profiles names must not be empty".into(),
+                ));
             }
+            profile.validate(name)?;
         }
         Ok(())
+    }
+
+    /// Returns a profile by name.
+    pub fn profile(&self, name: &str) -> Option<&GuestProfileConfig> {
+        self.profiles.get(name)
     }
 }
 
@@ -236,6 +284,8 @@ pub struct ArgusConfig {
     pub boot_timeout_seconds: u64,
     /// Guest collection timeout in seconds.
     pub collect_timeout_seconds: u64,
+    /// Profile selected when an API submission does not specify one.
+    pub default_profile: String,
     /// QEMU/KVM hypervisor configuration.
     pub qemu: QemuConfig,
 }
@@ -254,6 +304,7 @@ impl Default for ArgusConfig {
             worker_poll_interval_ms: DEFAULT_WORKER_POLL_INTERVAL_MS,
             boot_timeout_seconds: DEFAULT_BOOT_TIMEOUT_SECONDS,
             collect_timeout_seconds: DEFAULT_COLLECT_TIMEOUT_SECONDS,
+            default_profile: DEFAULT_DEFAULT_PROFILE.into(),
             qemu: QemuConfig::default(),
         }
     }
@@ -295,6 +346,9 @@ impl ArgusConfig {
     }
 
     /// Applies documented `ARGUS_*` environment overrides.
+    ///
+    /// `ARGUS_GOLDEN_IMAGE`, `ARGUS_VM_MEMORY_MB` and `ARGUS_VM_VCPUS` apply to
+    /// the profile selected by `default_profile` (after `ARGUS_DEFAULT_PROFILE`).
     pub fn apply_env(&mut self) -> Result<(), ConfigError> {
         if let Some(value) = env_value("ARGUS_DATA_DIR")? {
             self.data_dir = PathBuf::from(value);
@@ -329,20 +383,35 @@ impl ArgusConfig {
         if let Some(value) = env_parse("ARGUS_COLLECT_TIMEOUT_SECONDS")? {
             self.collect_timeout_seconds = value;
         }
+        if let Some(value) = env_value("ARGUS_DEFAULT_PROFILE")? {
+            self.default_profile = value;
+        }
         if let Some(value) = env_value("ARGUS_QEMU_BINARY")? {
             self.qemu.binary = PathBuf::from(value);
         }
         if let Some(value) = env_value("ARGUS_QEMU_IMG_BINARY")? {
             self.qemu.img_binary = PathBuf::from(value);
         }
-        if let Some(value) = env_value("ARGUS_GOLDEN_IMAGE")? {
-            self.qemu.golden_image = PathBuf::from(value);
-        }
-        if let Some(value) = env_parse("ARGUS_VM_MEMORY_MB")? {
-            self.qemu.memory_mb = value;
-        }
-        if let Some(value) = env_parse("ARGUS_VM_VCPUS")? {
-            self.qemu.vcpus = value;
+
+        let profile_override = env_value("ARGUS_GOLDEN_IMAGE")?;
+        let memory_override = env_parse::<u32>("ARGUS_VM_MEMORY_MB")?;
+        let vcpu_override = env_parse::<u8>("ARGUS_VM_VCPUS")?;
+        if profile_override.is_some() || memory_override.is_some() || vcpu_override.is_some() {
+            let profile_name = self.default_profile.clone();
+            let profile = self.qemu.profiles.get_mut(&profile_name).ok_or_else(|| {
+                ConfigError::Invalid(format!(
+                    "default_profile '{profile_name}' is not defined in qemu.profiles"
+                ))
+            })?;
+            if let Some(value) = profile_override {
+                profile.golden_image = PathBuf::from(value);
+            }
+            if let Some(value) = memory_override {
+                profile.memory_mb = value;
+            }
+            if let Some(value) = vcpu_override {
+                profile.vcpus = value;
+            }
         }
         Ok(())
     }
@@ -406,6 +475,12 @@ impl ArgusConfig {
             ));
         }
         self.qemu.validate()?;
+        if !self.qemu.profiles.contains_key(&self.default_profile) {
+            return Err(ConfigError::Invalid(format!(
+                "default_profile '{}' is not defined in qemu.profiles",
+                self.default_profile
+            )));
+        }
         Ok(())
     }
 }
@@ -446,8 +521,21 @@ mod tests {
         assert_eq!(config.max_concurrent_vms, DEFAULT_MAX_CONCURRENT_VMS);
         assert_eq!(config.database_url, DEFAULT_DATABASE_URL);
         assert_eq!(config.api_bind_addr, DEFAULT_API_BIND_ADDR);
+        assert_eq!(config.default_profile, DEFAULT_DEFAULT_PROFILE);
         assert_eq!(config.qemu.binary, PathBuf::from(DEFAULT_QEMU_BINARY));
-        assert_eq!(config.qemu.memory_mb, DEFAULT_VM_MEMORY_MB);
+        assert_eq!(config.qemu.profiles.len(), 2);
+        let linux = config
+            .qemu
+            .profile(DEFAULT_PROFILE_LINUX)
+            .expect("linux profile");
+        assert_eq!(linux.adapter, "linux");
+        assert_eq!(linux.memory_mb, DEFAULT_LINUX_VM_MEMORY_MB);
+        let windows = config
+            .qemu
+            .profile(DEFAULT_PROFILE_WINDOWS)
+            .expect("windows profile");
+        assert_eq!(windows.adapter, "windows");
+        assert_eq!(windows.memory_mb, DEFAULT_WINDOWS_VM_MEMORY_MB);
     }
 
     #[test]
@@ -486,20 +574,36 @@ mod tests {
             Err(ConfigError::Invalid(_))
         ));
         assert!(matches!(
-            ArgusConfig::load_from_str("[qemu]\nmemory_mb = 64\n"),
+            ArgusConfig::load_from_str(
+                "[qemu.profiles.linux-debian-minimal]\nadapter = \"linux\"\ngolden_image = \"/tmp/x.qcow2\"\nmemory_mb = 64\nvcpus = 1\n"
+            ),
             Err(ConfigError::Invalid(_))
         ));
     }
 
     #[test]
-    fn qemu_section_overrides_defaults() {
+    fn qemu_and_profile_section_override_defaults() {
         let config = ArgusConfig::load_from_str(
-            "[qemu]\nmemory_mb = 2048\nvcpus = 4\nfrida_guest_port = 27043\n",
+            "[qemu]\nfrida_guest_port = 27043\n\n\
+             [qemu.profiles.linux-debian-minimal]\n\
+             adapter = \"linux\"\ngolden_image = \"/tmp/linux.qcow2\"\nmemory_mb = 2048\nvcpus = 4\n",
         )
         .expect("valid config");
-        assert_eq!(config.qemu.memory_mb, 2048);
-        assert_eq!(config.qemu.vcpus, 4);
         assert_eq!(config.qemu.frida_guest_port, 27043);
         assert_eq!(config.qemu.binary, PathBuf::from(DEFAULT_QEMU_BINARY));
+        let linux = config
+            .qemu
+            .profile(DEFAULT_PROFILE_LINUX)
+            .expect("linux profile");
+        assert_eq!(linux.memory_mb, 2048);
+        assert_eq!(linux.vcpus, 4);
+        assert_eq!(linux.golden_image, PathBuf::from("/tmp/linux.qcow2"));
+        assert_eq!(config.default_profile, DEFAULT_PROFILE_LINUX);
+    }
+
+    #[test]
+    fn default_profile_must_exist() {
+        let error = ArgusConfig::load_from_str("default_profile = \"missing\"\n");
+        assert!(matches!(error, Err(ConfigError::Invalid(_))));
     }
 }

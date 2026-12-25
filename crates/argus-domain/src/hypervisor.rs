@@ -10,6 +10,8 @@ use time::OffsetDateTime;
 pub struct VmHandle {
     /// Owning analysis.
     pub analysis_id: AnalysisId,
+    /// Named guest profile selected for the analysis.
+    pub profile: String,
     /// Unique run key used for paths and process names.
     pub run_key: String,
     /// Host directory containing the overlay, sockets, and artifacts.

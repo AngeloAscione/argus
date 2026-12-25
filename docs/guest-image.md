@@ -1,113 +1,114 @@
-# Golden Image
+# Golden Images
 
-The Golden Image is the immutable Windows template from which every analysis
-overlay is created. It is not stored in Git; only the build pipeline,
-configuration, and manifest schema are versioned.
+ARGUS executes samples inside disposable QEMU/KVM guest clones. Each guest
+profile selects a read-only Golden Image plus an OS adapter; the hypervisor core
+is OS-agnostic (see [`adr/0008-guest-adapters.md`](adr/0008-guest-adapters.md)).
+Images and guest binaries are **not** stored in Git: only the build pipelines,
+configuration, manifests, and lock templates are versioned.
 
-The M3 pipeline lives in [`../guest/windows/`](../guest/windows/README.md) and
-implements the contract expected by `argus-hypervisor` (M2).
+## Profiles
 
-## Pipeline layout
+| Profile | Adapter | Golden Image | Pipeline | Status |
+|---|---|---|---|---|
+| `linux-debian-minimal` (default) | `linux` | Debian 12 bookworm genericcloud x86_64 | [`../guest/linux/`](../guest/linux/README.md) | Primary; build, smoke test and E2E verified on a KVM host (image/manifest outside Git) |
+| `windows-10-default` | `windows` | Windows 10/11 x64 hardened image | [`../guest/windows/`](../guest/windows/README.md) | Secondary; pipeline ready, Windows build needs Packer + operator ISO/artifacts |
 
-```text
-guest/windows/
-├── packer/                 # Packer QEMU/KVM builder, variables, example pkrvars
-├── autounattend/           # Windows 10/11 x64 Autounattend.xml (BIOS, virtio)
-├── provisioning/           # first-logon provision.ps1 + idempotent step scripts
-├── sysmon/argus-sysmon.xml # versioned Sysmon 15.x configuration
-├── frida/                  # Frida 17.x trace script + API list
-├── argus-launcher/         # standalone Rust Windows launcher workspace
-├── versions.lock.json      # pinned versions + expected SHA-256 (operator fills)
-└── scripts/                # prepare-artifacts, build, manifest, smoke-test
-```
+The API accepts an optional multipart `profile` field; when absent it uses
+`ArgusConfig::default_profile` (`linux-debian-minimal` by default). Unknown
+profiles are rejected against the configured `qemu.profiles` set.
 
-## Requirements (operator-supplied)
+## Linux profile (`linux-debian-minimal`)
 
-- Windows 10/11 x64 ISO (valid license; not redistributed).
-- `virtio-win` ISO matching the pinned QEMU version.
-- Sysmon 64-bit binary, Frida server 17.x, and `argus-launcher.exe` built from
-  `guest/windows/argus-launcher` for Windows x86_64.
-- Filled `versions.lock.json` and an `artifacts/` staging directory.
-- Linux build host with KVM, QEMU/qemu-img, Packer >= 1.10 with qemu plugin
-  >= 1.1.3, `genisoimage`/`xorriso`, `jq`, `sha256sum`, `socat`.
-- A dedicated isolated lab host; never build or run samples on a workstation
-  or CI runner.
+- **Base:** Debian 12 (bookworm) genericcloud qcow2 pinned by SHA-256.
+- **Provisioning:** cloud-init NoCloud seed ISO + guest-side bash
+  (`provision.sh`); no Packer, no PowerShell.
+- **Guest components:** `qemu-guest-agent`, `auditd` baseline, Frida server
+  17.x systemd unit running as `argus`, static Rust launcher at
+  `/opt/argus/argus-launcher`, `kernel.yama.ptrace_scope=0`.
+- **User:** `argus` (standard, no sudo, locked password); SSH disabled.
+- **Run directory:** `/var/lib/argus/run` owned by `argus`; job, started,
+  resume flag, and result files use the same JSON handshake as Windows.
+- **Sample path:** `/home/argus/argus-sample.bin` (pre-created placeholder
+  `root:root 0755` so QGA truncation preserves execute permission; the host
+  adapter also `chmod 0755` before launch).
+- **Image marker:** `/var/lib/argus/image-id.txt` (+ `image-marker.json`).
+- **Artifacts:** `/var/log/audit/audit.log` exported as `audit_log`; QEMU
+  `filter-dump` PCAP exported as `pcap`.
 
-## Build and verification
+### Linux build outline
+
+From `guest/linux/`:
 
 ```bash
-cd guest/windows
+# 1. Build the static launcher (x86_64-unknown-linux-musl).
+cd argus-launcher
+cargo build --release --target x86_64-unknown-linux-musl
+cp target/x86_64-unknown-linux-musl/release/argus-launcher /srv/argus/inputs/linux/artifacts/argus-launcher
+
+# 2. Copy/edit the lock and fill hashes.
+cd ..
+cp versions.lock.json /srv/argus/inputs/linux/artifacts/versions.lock.json
+$EDITOR /srv/argus/inputs/linux/artifacts/versions.lock.json
 scripts/prepare-artifacts.sh --fill \
-  --artifacts-dir /srv/argus/inputs/artifacts \
-  --windows-iso  /srv/argus/inputs/iso/windows-10-22h2-x64.iso \
-  --virtio-iso   /srv/argus/inputs/iso/virtio-win-0.1.262.iso \
-  --qemu-binary  /usr/bin/qemu-system-x86_64
+  --artifacts-dir /srv/argus/inputs/linux/artifacts \
+  --base-image    /srv/argus/inputs/linux/debian-12-genericcloud-amd64.qcow2 \
+  --qemu-binary   /usr/bin/qemu-system-x86_64
 
-scripts/prepare-artifacts.sh \
-  --artifacts-dir /srv/argus/inputs/artifacts \
-  --windows-iso  /srv/argus/inputs/iso/windows-10-22h2-x64.iso \
-  --virtio-iso   /srv/argus/inputs/iso/virtio-win-0.1.262.iso \
-  --qemu-binary  /usr/bin/qemu-system-x86_64
-
+# 3. Build + smoke test + manifest.
 scripts/build.sh \
-  --artifacts-dir /srv/argus/inputs/artifacts \
-  --windows-iso  /srv/argus/inputs/iso/windows-10-22h2-x64.iso \
-  --virtio-iso   /srv/argus/inputs/iso/virtio-win-0.1.262.iso
-
-scripts/smoke-test.sh --image output/argus-windows-golden.qcow2 \
-  --manifest output/image-manifest.json
+  --artifacts-dir /srv/argus/inputs/linux/artifacts \
+  --base-image    /srv/argus/inputs/linux/debian-12-genericcloud-amd64.qcow2 \
+  --output-dir    /srv/argus/golden/linux \
+  --qemu-binary   /usr/bin/qemu-system-x86_64
 ```
 
-`prepare-artifacts.sh` verifies hashes and rejects placeholder lock values.
-`build.sh` runs Packer, verifies the output, writes `image-manifest.json` and
-the `.sha256` sidecar, and marks the qcow2 read-only. `smoke-test.sh` boots a
-temporary overlay, waits for QGA and the Frida port, runs the in-guest readiness
-script with `-RequireMarker`, checks the backing image hash is unchanged, and
-cleans up. See [`../guest/windows/README.md`](../guest/windows/README.md) for
-full details and troubleshooting.
+Outputs: `argus-linux-golden.qcow2` (read-only 0444), `image-manifest.json`,
+`image-manifest.json.sha256`, `guest-marker.json`. The build guest temporarily
+uses QEMU user-mode networking without `restrict=on` for `apt-get`; runtime
+analysis uses `restrict=on` with only the loopback Frida `hostfwd`.
+See [`../guest/linux/README.md`](../guest/linux/README.md) for details and
+troubleshooting.
 
-## Runtime contract with M2
+## Windows profile (`windows-10-default`)
 
-| Item | Value |
-|---|---|
-| Firmware / machine | SeaBIOS, QEMU `q35`, KVM |
-| Root disk | qcow2 overlay on virtio-blk |
-| QGA | virtio-serial port `org.qemu.guest_agent.0` |
-| Network | QEMU user-mode `restrict=on`; only loopback `hostfwd` to guest port 27042 |
-| Image marker | `C:\ProgramData\ARGUS\image-id.txt` (checked by readiness) + `image-marker.json` |
-| Launcher task | `ArgusLauncher`, runs as standard `argus` user |
-| Frida task | `ArgusFridaServer`, runs as `argus` at logon, listens on `0.0.0.0:27042` |
-| Sample path | `C:\Users\Public\Downloads\argus-sample.bin` |
-| Run files | `C:\ProgramData\ARGUS\run\{job.json,started.json,resume.flag,result.json}` |
-| Sysmon export | `C:\ProgramData\ARGUS\out\sysmon.evtx` |
+- **Base:** Windows 10/11 x64 operator ISO + virtio-win ISO, installed with
+  Packer QEMU builder and `Autounattend.xml`.
+- **Provisioning:** guest-side PowerShell at first logon (QGA, Sysmon 15.x,
+  Frida 17.x, launcher, hardening, bait files, cleanup, readiness, marker).
+- **Guest components:** QEMU Guest Agent, Sysmon + `argus-sysmon.xml`, Frida
+  server as non-admin `argus` logon task, `ArgusLauncher` scheduled task running
+  as `argus`, Rust launcher, image marker.
+- **Artifacts:** Sysmon EVTX exported to `C:\ProgramData\ARGUS\out\sysmon.evtx`;
+  QEMU `filter-dump` PCAP.
 
-The sample is never executed directly by QGA: QGA writes `job.json` and
-triggers the `ArgusLauncher` task. The launcher starts the sample suspended,
-writes `started.json` with its PID, waits for `resume.flag`, then resumes and
-enforces the timeout. `result.json` is written atomically and treated as
-untrusted/advisory guest output; Sysmon EVTX and Frida traces are authoritative.
+Windows remains a first-class adapter/profile but is secondary to Linux for the
+first end-to-end milestone. The build needs a lab host with Packer >= 1.10 and
+the operator-supplied ISO/artifacts; see
+[`../guest/windows/README.md`](../guest/windows/README.md).
 
 ## Runtime invariants
 
-- The template is read-only and integrity-checked before each use; the overlay
-  is deleted after the run.
-- The guest boots from a clean state; no previous sample artifacts or logs carry over.
-- The sample runs as the standard non-admin `argus` user via the launcher.
-- QGA runs as SYSTEM only for file transfer, checksum/export commands, and
-  triggering the scheduled task; it never executes the sample.
-- The management channel (QGA/Frida) is separate from any egress network.
-- Bait files contain synthetic data only.
+- Backing images are immutable/read-only; each run uses a fresh qcow2 overlay
+  that is deleted after the run (cleanup/reconciler).
+- The guest boots from a clean state; previous samples/logs do not carry over.
+- The sample executes as the standard non-admin `argus` user via the guest
+  launcher, never directly as QGA/SYSTEM/root.
+- QGA runs as root/SYSTEM only for file transfer, checksum/export commands, and
+  triggering the guest launcher.
+- Runtime networking is QEMU user-mode `restrict=on` with only the Frida
+  loopback `hostfwd`; no NAT/bridge egress.
+- Bait files and credentials are lab-only; rotate/disable build accounts before
+  non-isolated use.
 
 ## Reproducibility and legal notes
 
-- Windows ISO, drivers, Sysmon, Frida, and the launcher binary are
-  operator-supplied inputs, not repository files.
-- Image builds pin inputs and record hashes; rebuilding with a different ISO or
-  Windows update produces a new image ID. Bit-for-bit deterministic Windows
-  installation is not claimed.
-- Windows 10/11, virtio-win, Sysmon, and Frida have their own licenses/terms;
-  the operator is responsible for compliance.
-- `Autounattend.xml` and `provision.ps1` default to a clearly marked lab-only
-  password for `argusbuild`/`argus`; rotate it before any non-isolated use and
-  disable the build administrator account.
-- Do not claim the image is undetectable by anti-VM/anti-sandbox techniques.
+- Linux: base image, Frida, launcher, QEMU binary, and configs are pinned by
+  SHA-256 in `versions.lock.json`; manifest records image and lock hashes.
+  `apt-get` package versions inside the build VM are recorded as installed
+  versions in the marker; bit-for-bit Debian package determinism is not claimed.
+- Windows: ISO, virtio-win, Sysmon, Frida, and launcher hashes are pinned in
+  the lock; manifest records image/ISO/tool hashes. Bit-for-bit deterministic
+  Windows installation is not claimed.
+- Windows, Sysmon, Frida, and other third-party components have their own
+  licenses/terms; the operator is responsible for compliance.
+- Do not claim either image is undetectable by anti-VM/anti-sandbox techniques.

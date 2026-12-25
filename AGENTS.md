@@ -3,13 +3,13 @@
 > Contratto operativo per agenti di coding e sviluppatori.
 > Leggere questo file prima di qualsiasi modifica. In caso di conflitto tra questo documento e il codice legacy, vince questo documento.
 >
-> **Stato:** repository Rust `argus_rust/` con M0, M1 e base M2/M3 implementate (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease, hypervisor QEMU/KVM diretto (overlay, QMP, QGA, rete `restrict=on`, cleanup, reconciler) e pipeline Golden Image Windows in `guest/windows/`. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
+> **Stato:** repository Rust `argus_rust/` con M0, M1 e base M2/M3 implementate (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease, hypervisor QEMU/KVM diretto con **GuestAdapter estensibile** (Linux Debian profilo primario, Windows profilo secondario), pipeline Golden Image in `guest/linux/` e `guest/windows/`. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
 
 ---
 
 ## 1. Contesto
 
-**ARGUS** è una sandbox self-hosted per l'**analisi dinamica del comportamento di malware Windows**. Riceve un campione, lo esegue in una VM Windows isolata e monouso, raccoglie telemetria multi-livello, correlaziona gli eventi e produce artefatti di threat intelligence (report JSON, timeline, traffico PCAP, bundle STIX 2.1).
+**ARGUS** è una sandbox self-hosted per l'**analisi dinamica del comportamento di malware** in VM isolate e monouso. Il primo profilo supportato è **Linux Debian minimal**; **Windows** è il secondo profilo; l'architettura `GuestAdapter` è pensata per aggiungere altri sistemi (per esempio Android) senza modificare il core hypervisor. Riceve un campione, lo esegue in una VM isolata, raccoglie telemetria multi-livello e produce artefatti di threat intelligence (report JSON, timeline, traffico PCAP, bundle STIX 2.1).
 
 Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.A. 2024/2025): *"ARGUS: A Dynamic Malware Behavior Analysis Sandbox"*. Il prototipo ha validato l'idea — KVM/QEMU, cloni qcow2 da Golden Image, Sysmon, Frida, tcpdump, QEMU Guest Agent, FastAPI, STIX — ma è un progetto universitario monolitico, non un sistema pubblicabile o operabile in produzione.
 
@@ -20,15 +20,17 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 - Il nuovo progetto vive in `argus_rust/`, repository Git inizializzato sul branch `main`.
 - Workspace Cargo con dodici crate (`crates/argus-*`), versione unica `0.1.0`.
 - Toolchain fissata da `rust-toolchain.toml` (Rust `1.100.1`), `Cargo.lock` versionato, lints condivisi e policy `cargo-deny`.
-- Documentazione iniziale: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/guest-image.md`, `docs/operations.md`, `docs/versioning.md`, ADR `0001`–`0007`.
+- Documentazione: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/guest-image.md`, `docs/operations.md`, `docs/versioning.md`, ADR `0001`–`0008`.
 - CI GitHub Actions per formato, Clippy, test e `cargo-deny`; Dependabot configurato.
 - M1 implementato: `Analysis`/`SampleRecord`/`ArtifactRecord` e porte repository/blob in `argus-domain`; migrazioni PostgreSQL, repository, coda con lease e riconciliazione in `argus-store`; object store content-addressed locale; API `axum` con upload streaming, API key, errori RFC 9457, paginazione a cursore e OpenAPI 3.1 in `/api/v1/openapi.json`; worker core con heartbeat/cancel/failure e `FakeJobHandler` in `argus-testkit`; test di integrazione API/worker/PostgreSQL.
 - PostgreSQL di sviluppo e test è dockerizzato in `compose.yaml` (immagine pinned by digest, healthcheck, volume, init script); `ARGUS_TEST_DATABASE_URL` è la via primaria per i test, con fallback dev opzionale `ARGUS_TEST_EMBEDDED=1`.
-- M2 implementato: porta `Hypervisor` in `argus-domain`, `QemuHypervisor` con overlay qcow2 (senza sudo/shell), QMP Unix socket, QGA virtio-serial (file/exec), rete QEMU user-mode `restrict=on` con solo `hostfwd` loopback per Frida, `filter-dump` PCAP, contratto launcher job/started/resume/result, export Sysmon EVTX, cleanup idempotente e reconciliazione run stale; test QMP/QGA mock e boot reale di VM dummy su KVM.
-- M3 implementato in `guest/windows/`: Packer QEMU, Autounattend Windows 10/11, provisioning PowerShell guest-side, Sysmon XML, Frida 17 trace script/API list, launcher Rust standalone (13 test core), version lock, script host-side bash per prepare/build/manifest/smoke test e manifest/schema.
+- M2 implementato con **GuestAdapter estensibile** (ADR-0008): `QemuHypervisor` è OS-agnostico (overlay, QMP, QGA, rete `restrict=on`, `filter-dump`, cleanup, reconciler); `argus_hypervisor::guest::{GuestAdapter, GuestSession}` isola path/comandi/handshake/raccolta per OS; adattatori built-in `linux` e `windows`; registrazione per profilo da `qemu.profiles`; adapter esterni iniettabili con `QemuHypervisor::with_adapters`; `VmHandle` porta il profilo; API accetta campo multipart `profile` (default da config); test QMP/QGA mock, boot reale VM dummy su KVM e test E2E Linux golden image.
+- M3 Windows in `guest/windows/`: Packer QEMU, Autounattend Windows 10/11, provisioning PowerShell guest-side, Sysmon XML, Frida 17 trace script/API list, launcher Rust standalone, version lock, script host-side bash e manifest/schema.
+- M3 Linux in `guest/linux/`: pipeline Debian 12 genericcloud con cloud-init, QGA, Frida server Linux, utente `argus`, launcher Rust, auditd, scripts bash, smoke test e manifest; profilo primario `linux-debian-minimal`; `build.sh`, `smoke-test.sh` e `linux_e2e` verificati su host KVM locale (immagine, manifest e guest marker restano fuori Git sotto `argus_build/linux/`).
 - `argus-worker` è ancora una libreria core: il job handler reale con QEMU e il binario worker arrivano in M4. `argus-collectors`, `argus-analysis`, STIX e `web/` restano da implementare.
 - Il prototipo Python originale è stato spostato integralmente in `../legacy/` (fuori dal nuovo repo): `vm-manager/`, ISO, video, `results/`, `malware_samples/`, `binary_test/`, `prova.xml`, `evtxtract`, `test_qemu_agent/`, `win10-net.xml`, `venv/`.
-- La Golden Image Windows è ricostruibile dalla pipeline dichiarativa in `guest/windows/` solo con input operatore (Windows ISO, virtio-win, Sysmon, Frida, launcher): la build Windows reale non è stata eseguita in questo ambiente e gli ISO/campioni restano fuori dal repository.
+- La Golden Image Windows è ricostruibile dalla pipeline dichiarativa in `guest/windows/` solo con input operatore (Windows ISO, virtio-win, Sysmon, Frida, launcher) e resta profilo secondario; gli ISO/campioni restano fuori dal repository.
+- La Golden Image Linux è costruita e verificata dalla pipeline in `guest/linux/` con base Debian 12 genericcloud, cloud-init, QGA, Frida Linux e launcher statico; build, smoke test (clone `restrict=on`) ed E2E `linux_e2e` sono passati su KVM locale; gli artefatti restano fuori dal repository.
 
 ### 1.2 Mappa legacy → rewrite
 
@@ -422,7 +424,8 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 │       ├── 0004-network-modes.md
 │       ├── 0005-guest-agent.md
 │       ├── 0006-bounded-report.md
-│       └── 0007-stix.md
+│       ├── 0007-stix.md
+│       └── 0008-guest-adapters.md
 ├── crates/
 │   ├── argus-domain/
 │   ├── argus-config/
@@ -437,13 +440,18 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 │   ├── argus-cli/
 │   └── argus-testkit/
 ├── guest/
-│   └── windows/
+│   ├── linux/                    # pipeline Debian 12 primaria (M3-Linux)
+│   │   ├── argus-launcher/       # launcher Rust Linux statico
+│   │   ├── cloud-init/provision.sh
+│   │   ├── scripts/
+│   │   └── versions.lock.json
+│   └── windows/                  # profilo Windows secondario (M3-Windows)
 │       ├── packer/
 │       ├── autounattend/
 │       ├── provisioning/
 │       ├── sysmon/
 │       ├── frida/
-│       └── argus-launcher/      # crate Rust Windows separato, se necessario
+│       └── argus-launcher/       # crate Rust Windows separato
 ├── web/
 │   └── ...                       # frontend Rust/WASM
 ├── fixtures/
@@ -541,9 +549,9 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 
 ## 8. Comandi e verifica
 
-> Stato M1: il workspace Cargo, lo store PostgreSQL, l'API e il worker core sono operativi. Il binario worker con backend QEMU arriva in M2. Non eseguire i comandi legacy Python come verifica del rewrite.
+> Stato M2/M3: workspace, store PostgreSQL, API, worker core, `QemuHypervisor` con `GuestAdapter` Linux/Windows e pipeline Golden Image Linux/Windows sono operativi. Il binario worker con `SandboxJobHandler` arriva in M4. Non eseguire i comandi legacy Python come verifica del rewrite.
 
-Comandi operativi in M1:
+Comandi operativi:
 
 ```bash
 cargo fmt --all -- --check
@@ -559,14 +567,24 @@ cargo test --workspace --all-targets
 just test-db
 just db-down
 
-# Golden Image M3 (host Linux; richiede Packer + ISO/artefatti operatore)
+# Golden Image M3 Linux (primaria; host Linux, Debian genericcloud qcow2 + Frida + launcher statico)
+cd guest/linux
+scripts/prepare-artifacts.sh --help
+scripts/build.sh --help
+scripts/smoke-test.sh --help
+cd argus-launcher && cargo test --offline && cargo build --release --target x86_64-unknown-linux-musl
+
+# E2E Linux (dopo la build; solo campione benigno, host KVM)
+ARGUS_TEST_LINUX_IMAGE=/srv/argus/golden/linux/argus-linux-golden.qcow2 cargo test -p argus-hypervisor --test linux_e2e -- --nocapture
+
+# Golden Image M3 Windows (secondaria; richiede Packer + ISO/artefatti operatore)
 cd guest/windows
 scripts/prepare-artifacts.sh --help
 scripts/build.sh --help
 scripts/smoke-test.sh --help
 ```
 
-I test `argus-hypervisor` reali richiedono `/usr/bin/qemu-system-x86_64`, `/usr/bin/qemu-img` e `/dev/kvm`; se assenti vengono saltati con messaggio esplicito. Il test di boot dummy usa una VM senza guest OS per verificare QMP, overlay, PCAP, pidfile e cleanup.
+I test `argus-hypervisor` reali richiedono `/usr/bin/qemu-system-x86_64`, `/usr/bin/qemu-img` e `/dev/kvm`; se assenti vengono saltati con messaggio esplicito. Il test di boot dummy usa una VM senza guest OS per verificare QMP, overlay, PCAP, pidfile e cleanup; `ARGUS_TEST_LINUX_IMAGE` abilita l'E2E sulla Golden Image Debian.
 
 Alternativa senza Docker per il solo test PostgreSQL: `ARGUS_TEST_EMBEDDED=1 cargo test -p argus-store --test postgres`.
 
@@ -620,13 +638,13 @@ Regole di esecuzione:
 | **M0 — Fondazioni** | Git init, workspace Cargo, lints, config, `.gitignore`, CI, README, `docs/architecture.md`, `docs/threat-model.md`, ADR iniziali | `cargo test` verde; nessun file gigante/campione tracciato; CI attiva; comandi base funzionanti |
 | **M1 — Dominio e persistenza** | `argus-domain`, `argus-config`, `argus-store`, migrazioni, coda DB, object store, API submit/status/cancel con fake worker | Test di stato, lease, cancel, crash recovery; integrazione PostgreSQL; OpenAPI base |
 | **M2 — Hypervisor** | Backend QEMU/KVM: overlay, QMP, QGA/launcher, rete isolata, readiness, cleanup RAII, reconciler | Boot di immagine di test, timeout QGA, cleanup senza orfani, test negativo egress |
-| **M3 — Golden Image** | Pipeline Packer/provisioning Windows, Sysmon config, Frida server, launcher, hardening, manifest/hash | Immagine ricostruibile da ISO + script; hash verificato; smoke test guest |
-| **M4 — E2E benigno** | Trasferimento + verifica, esecuzione utente non privilegiato, export EVTX, report JSON e manifest | Analisi benigna completa via API; process tree; cleanup; nessun passo manuale |
+| **M3 — Golden Image** | Pipeline Linux Debian 12 primaria (cloud-init/bash) + Windows Packer/provisioning secondaria, auditd/Sysmon, Frida server, launcher, hardening, manifest/hash | Immagine ricostruibile da base/ISO + script; hash verificato; smoke test guest; E2E Linux (`linux_e2e`) |
+| **M4 — E2E benigno** | Trasferimento + verifica, esecuzione utente non privilegiato, export EVTX/audit log, report JSON e manifest | Analisi benigna completa via API; process tree; cleanup; nessun passo manuale |
 | **M5 — Rete e Frida** | Cattura per-run con cap, parser DNS/HTTP/SNI, Frida spawn-before-resume, trace dettagliate con limiti, streaming | Traffico simulato catturato senza Internet; trace API; flag di troncamento |
 | **M6 — Analisi e STIX** | Correlazione ProcessGuid, regole versionate, IOC, ATT&CK, STIX validato, API paginata per eventi | Golden test; bundle STIX valido; UI legge report/eventi |
 | **M7 — Prodotto** | Auth/scope, UI completa, metriche/tracing, retention, systemd/container, SBOM, docs operative, security review | Release candidate distribuibile; E2E verde; threat model aggiornato |
 
-Fuori dalla prima release: classificazione ML, guest Linux/macOS, WMI/ETW nativi, estrazione archivi, worker distribuiti multi-host, object store S3, report condivisibili pubblicamente.
+Fuori dalla prima release: classificazione ML, guest macOS/Android e altri OS non Linux/Windows, WMI/ETW nativi, estrazione archivi, worker distribuiti multi-host, object store S3, report condivisibili pubblicamente.
 
 ---
 

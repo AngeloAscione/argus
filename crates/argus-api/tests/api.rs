@@ -1,4 +1,5 @@
 use argus_api::{AnalysisResponse, ApiState, router};
+use argus_config::{DEFAULT_PROFILE_LINUX, DEFAULT_PROFILE_WINDOWS};
 use argus_domain::{AnalysisRepository, AnalysisStatus, BlobStore};
 use argus_testkit::{MemoryBlobStore, MemoryRepository};
 use axum::Router;
@@ -31,6 +32,11 @@ fn test_app(max_sample_bytes: u64) -> TestApp {
         API_KEY,
         max_sample_bytes,
         dir.path().join("uploads"),
+        DEFAULT_PROFILE_LINUX,
+        [
+            DEFAULT_PROFILE_LINUX.to_string(),
+            DEFAULT_PROFILE_WINDOWS.to_string(),
+        ],
     );
     TestApp {
         app: router(state),
@@ -57,6 +63,14 @@ fn post_request(uri: &str, key: Option<&str>, body: Body) -> Request<Body> {
 }
 
 fn multipart_request(filename: &str, bytes: &[u8]) -> Request<Body> {
+    multipart_request_with_profile(filename, bytes, None)
+}
+
+fn multipart_request_with_profile(
+    filename: &str,
+    bytes: &[u8],
+    profile: Option<&str>,
+) -> Request<Body> {
     let boundary = "argus-test-boundary";
     let mut body = Vec::new();
     body.extend_from_slice(
@@ -66,6 +80,14 @@ fn multipart_request(filename: &str, bytes: &[u8]) -> Request<Body> {
         .as_bytes(),
     );
     body.extend_from_slice(bytes);
+    if let Some(profile) = profile {
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"profile\"\r\n\r\n{profile}"
+            )
+            .as_bytes(),
+        );
+    }
     body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
 
     Request::builder()
@@ -164,6 +186,7 @@ async fn upload_creates_queued_analysis_and_can_be_listed_fetched_and_cancelled(
 
     let created: AnalysisResponse = parse_json(&bytes);
     assert_eq!(created.status, AnalysisStatus::Queued);
+    assert_eq!(created.profile, DEFAULT_PROFILE_LINUX);
     assert_eq!(created.sample_sha256.as_str(), expected_sha);
     assert!(!created.cancel_requested);
     assert_eq!(location, format!("/api/v1/analyses/{}", created.id));
@@ -226,6 +249,29 @@ async fn upload_creates_queued_analysis_and_can_be_listed_fetched_and_cancelled(
         .expect("analysis lookup")
         .expect("analysis exists");
     assert!(stored.cancel_requested_at.is_some());
+}
+
+#[tokio::test]
+async fn upload_can_select_a_registered_profile_and_rejects_unknown_profiles() {
+    let app = test_app(1024);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        multipart_request_with_profile("sample.bin", b"sample", Some(DEFAULT_PROFILE_WINDOWS)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+    assert_eq!(created.profile, DEFAULT_PROFILE_WINDOWS);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        multipart_request_with_profile("sample.bin", b"sample", Some("unknown-profile")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_profile");
 }
 
 #[tokio::test]

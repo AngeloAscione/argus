@@ -28,12 +28,15 @@ async fn main() -> Result<(), Box<dyn Error>> {
     blobs.ping().await?;
 
     let uploads_dir = config.data_dir.join("tmp").join("uploads");
+    let profiles = config.qemu.profiles.keys().cloned().collect::<Vec<_>>();
     let state = ApiState::new(
         Arc::new(repository),
         Arc::new(blobs),
         api_key,
         config.max_sample_bytes,
         uploads_dir,
+        config.default_profile.clone(),
+        profiles,
     );
     let app = router(state);
 

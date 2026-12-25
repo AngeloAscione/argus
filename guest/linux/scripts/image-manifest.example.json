@@ -1,0 +1,172 @@
+{
+  "schema_version": "1.0",
+  "manifest_type": "argus.linux_golden_image.manifest",
+  "generated_at_utc": "2026-01-01T00:00:00Z",
+  "guest_profile": "linux-debian-minimal",
+  "image_id": "argus-linux-x86_64-0123456789abcdef",
+  "image": {
+    "filename": "argus-linux-golden.qcow2",
+    "format": "qcow2",
+    "size_bytes": 623456789,
+    "virtual_size_bytes": 2147483648,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "read_only": true
+  },
+  "lock": {
+    "filename": "versions.lock.json",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "schema_version": "1.0"
+  },
+  "base_image": {
+    "family": "debian-12",
+    "codename": "bookworm",
+    "architecture": "x86_64",
+    "version": "12-bookworm genericcloud 20250428-1234",
+    "file": "debian-12-genericcloud-amd64.qcow2",
+    "source_url": "https://cloud.debian.org/images/cloud/bookworm/latest/debian-12-genericcloud-amd64.qcow2",
+    "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "qemu": {
+    "host_version": "9.0.2",
+    "binary": "qemu-system-x86_64",
+    "binary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "artifacts": {
+    "frida_server": {
+      "version": "17.32.3",
+      "file": "frida-server",
+      "sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+      "source": "frida-server-17.32.3-linux-x86_64 renamed to frida-server"
+    },
+    "argus_launcher": {
+      "version": "0.1.0",
+      "file": "argus-launcher",
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "source": "built from guest/linux/argus-launcher for x86_64-unknown-linux-musl (static)"
+    }
+  },
+  "configs": {
+    "argus_frida_unit": {
+      "version": "1.0.0",
+      "source": "systemd/argus-frida.service",
+      "file": "argus-frida.service",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    "argus_audit_rules": {
+      "version": "1.0.0",
+      "source": "audit/argus.rules",
+      "file": "argus.rules",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "argus_sysctl": {
+      "version": "1.0.0",
+      "source": "sysctl/99-argus.conf",
+      "file": "99-argus.conf",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "provision_script": {
+      "version": "1.0.0",
+      "source": "cloud-init/provision.sh",
+      "file": "provision.sh",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    },
+    "cloud_init_user_data": {
+      "version": "1.0.0",
+      "source": "cloud-init/user-data.tpl",
+      "file": "user-data",
+      "sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    },
+    "cloud_init_meta_data": {
+      "version": "1.0.0",
+      "source": "cloud-init/meta-data",
+      "file": "meta-data",
+      "sha256": "6666666666666666666666666666666666666666666666666666666666666666"
+    },
+    "cloud_init_network_config": {
+      "version": "1.0.0",
+      "source": "cloud-init/network-config",
+      "file": "network-config",
+      "sha256": "7777777777777777777777777777777777777777777777777777777777777777"
+    }
+  },
+  "expected_guest_marker": {
+    "image_id": "argus-linux-x86_64-0123456789abcdef",
+    "lock_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "image_id_file": "/var/lib/argus/image-id.txt",
+    "marker_file": "/var/lib/argus/image-marker.json"
+  },
+  "guest_marker": {
+    "schema_version": "1.0",
+    "type": "argus.linux_golden_image.marker",
+    "image_id": "argus-linux-x86_64-0123456789abcdef",
+    "built_at_utc": "2026-01-01T00:00:00Z",
+    "lock_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "hostname": "argus-linux-golden",
+    "os": {
+      "id": "debian",
+      "version_id": "12",
+      "pretty_name": "Debian GNU/Linux 12 (bookworm)",
+      "codename": "bookworm",
+      "kernel": "6.1.0-32-cloud-amd64",
+      "architecture": "x86_64"
+    },
+    "versions": {
+      "base_image": "12-bookworm genericcloud 20250428-1234",
+      "qemu_host": "9.0.2",
+      "qemu_guest_agent": "7.2+dfsg-7+deb12u7",
+      "auditd": "1:3.0.7-1+deb12u2",
+      "frida_server": "17.32.3",
+      "argus_launcher": "0.1.0"
+    },
+    "configs": {
+      "argus_frida_unit": { "version": "1.0.0", "sha256": "1111111111111111111111111111111111111111111111111111111111111111" },
+      "argus_audit_rules": { "version": "1.0.0", "sha256": "2222222222222222222222222222222222222222222222222222222222222222" },
+      "argus_sysctl": { "version": "1.0.0", "sha256": "3333333333333333333333333333333333333333333333333333333333333333" },
+      "provision_script": { "version": "1.0.0", "sha256": "4444444444444444444444444444444444444444444444444444444444444444" },
+      "cloud_init_user_data": { "version": "1.0.0", "sha256": "5555555555555555555555555555555555555555555555555555555555555555" },
+      "cloud_init_meta_data": { "version": "1.0.0", "sha256": "6666666666666666666666666666666666666666666666666666666666666666" },
+      "cloud_init_network_config": { "version": "1.0.0", "sha256": "7777777777777777777777777777777777777777777777777777777777777777" }
+    },
+    "launcher": {
+      "path": "/opt/argus/argus-launcher",
+      "run_dir": "/var/lib/argus/run",
+      "job_file": "/var/lib/argus/run/job.json",
+      "started_file": "/var/lib/argus/run/started.json",
+      "resume_flag": "/var/lib/argus/run/resume.flag",
+      "result_file": "/var/lib/argus/run/result.json",
+      "user": "argus",
+      "invocation": "/usr/sbin/runuser -u argus -- /opt/argus/argus-launcher"
+    },
+    "frida": {
+      "service": "argus-frida.service",
+      "path": "/opt/argus/frida-server",
+      "listen_host": "0.0.0.0",
+      "port": 27042,
+      "user": "argus"
+    },
+    "audit": {
+      "rules_file": "/etc/audit/rules.d/argus.rules",
+      "log_file": "/var/log/audit/audit.log",
+      "keys": ["argus_exec", "argus_file", "argus_net"]
+    },
+    "sysctl": {
+      "file": "/etc/sysctl.d/99-argus.conf",
+      "kernel.yama.ptrace_scope": 0
+    },
+    "paths": {
+      "argus_root": "/opt/argus",
+      "run_dir": "/var/lib/argus/run",
+      "image_id_file": "/var/lib/argus/image-id.txt",
+      "image_marker": "/var/lib/argus/image-marker.json",
+      "sample_dir": "/home/argus",
+      "sample_path": "/home/argus/argus-sample.bin",
+      "audit_log": "/var/log/audit/audit.log",
+      "versions_lock": "/opt/argus/versions.lock.json",
+      "provision_log": "/var/log/argus-provision.log"
+    }
+  },
+  "builder": {
+    "qemu_version": "9.0.2",
+    "source_commit": null
+  }
+}
