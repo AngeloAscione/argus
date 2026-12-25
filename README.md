@@ -329,7 +329,14 @@ Il prototipo Python legacy vive in `../legacy/` e non viene compilato né esegui
 - **Auth**: `auth.mode = "dev"` accetta `ARGUS_API_KEY` solo con bind loopback; `auth.mode = "api_key"` usa chiavi hashate in PostgreSQL con scope `submit`, `read`, `admin`.
 - **UI**: build con `scripts/build-web.sh` (Leptos CSR → `web/dist`) e servita da `argus-api` su `/ui/` con CSP; `ARGUS_WEB_DIR` seleziona la directory.
 - **CLI**: `argusctl submit FILE --api-url ... --api-key ...`, `status`, `report`, `cancel`, `export-stix`, `doctor`, `admin`, `retention`.
-- **Packaging**: unit systemd in `deploy/systemd/` (`argus-api`, `argus-worker`, `argus-retention.timer`), immagini/Compose in `deploy/docker/` e `deploy/compose.prod.yaml`; copiare `config/argus.toml.example` in `config/argus.toml` e `deploy/.env.example` in `deploy/.env`. Il worker richiede `/dev/kvm` e QEMU.
+- **Compose (deployment rapido)**: stack completa PostgreSQL + API/UI + worker QEMU/KVM in `deploy/compose.prod.yaml`, con immagini self-contained in `deploy/docker/` (UI WASM e binari Rust compilati nel build). Usare `scripts/compose.sh` (carica sempre `deploy/.env` e `deploy/compose.prod.yaml`):
+  ```bash
+  cp deploy/.env.example deploy/.env   # impostare POSTGRES_PASSWORD, KVM_GID, ARGUS_LINUX_IMAGE
+  ./scripts/compose.sh up -d --build
+  ./scripts/compose.sh exec -T api argusctl admin key-create --name admin --scopes submit,read,admin
+  ```
+  UI su `http://127.0.0.1:8080/ui/`; il worker monta `/dev/kvm` e la golden image Linux. Dettagli in `docs/operations.md`.
+- **Packaging**: unit systemd in `deploy/systemd/` (`argus-api`, `argus-worker`, `argus-retention.timer`), immagini/Compose in `deploy/docker/` e `deploy/compose.prod.yaml`.
 - **Retention**: job separato `argusctl retention cleanup` (default 30 giorni artefatti PCAP/NDJSON, 90 giorni analisi/report/STIX) con modalità `--dry-run`.
 - **SBOM**: `scripts/sbom.sh` con `cargo-cyclonedx`.
 

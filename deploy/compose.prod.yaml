@@ -6,7 +6,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-argus}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}
       POSTGRES_DB: ${POSTGRES_DB:-argus}
     volumes:
       - argus_pg:/var/lib/postgresql/data
@@ -27,18 +27,19 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-argus}
+      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${POSTGRES_DB:-argus}
       ARGUS_API_BIND_ADDR: 0.0.0.0:8080
       ARGUS_WEB_DIR: /usr/share/argus/web
       ARGUS_CONFIG: /etc/argus/argus.toml
-      ARGUS_AUTH_MODE: ${ARGUS_AUTH_MODE:-api_key}
+      ARGUS_AUTH_MODE: api_key
       ARGUS_RATE_LIMIT_PER_MINUTE: ${ARGUS_RATE_LIMIT_PER_MINUTE:-120}
+      ARGUS_ALLOW_SAMPLE_DOWNLOAD: ${ARGUS_ALLOW_SAMPLE_DOWNLOAD:-false}
       ARGUS_DATA_DIR: /var/lib/argus
     volumes:
       - argus_data:/var/lib/argus
-      - ${ARGUS_CONFIG_DIR:-../config}:/etc/argus:ro
+      - ${ARGUS_CONFIG_FILE:-../config/argus.toml.example}:/etc/argus/argus.toml:ro
     ports:
-      - "127.0.0.1:8080:8080"
+      - "127.0.0.1:${ARGUS_API_PORT:-8080}:8080"
     read_only: true
     tmpfs: ["/tmp"]
     security_opt: ["no-new-privileges:true"]
@@ -52,17 +53,22 @@ services:
       postgres:
         condition: service_healthy
     environment:
-      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-argus}
+      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in deploy/.env}@postgres:5432/${POSTGRES_DB:-argus}
       ARGUS_DATA_DIR: /var/lib/argus
-      ARGUS_WORKER_METRICS_BIND_ADDR: 127.0.0.1:9091
       ARGUS_CONFIG: /etc/argus/argus.toml
+      ARGUS_WORKER_METRICS_BIND_ADDR: 127.0.0.1:9091
+      ARGUS_WORKER_ID: ${ARGUS_WORKER_ID:-compose-worker}
     volumes:
       - argus_data:/var/lib/argus
-      - ${ARGUS_CONFIG_DIR:-../config}:/etc/argus:ro
+      - ${ARGUS_CONFIG_FILE:-../config/argus.toml.example}:/etc/argus/argus.toml:ro
+      - ${ARGUS_LINUX_IMAGE:-../../argus_build/linux/output/argus-linux-golden.qcow2}:/var/lib/argus/images/linux-debian-minimal.qcow2:ro
     devices:
       - /dev/kvm:/dev/kvm
+    group_add:
+      - "${KVM_GID:-990}"
+    read_only: true
+    tmpfs: ["/tmp"]
     security_opt: ["no-new-privileges:true"]
-    # The worker needs KVM and QEMU; run on a dedicated Linux worker host.
 
 volumes:
   argus_pg:

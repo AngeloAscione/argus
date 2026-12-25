@@ -2,6 +2,7 @@
 .gitignore
 target
 web/target
+web/dist/pkg
 .argus
 argus_build
 */*.qcow2
@@ -10,4 +11,5 @@ argus_build
 *.evtx
 .env
 .env.*
+deploy/.env
 secrets

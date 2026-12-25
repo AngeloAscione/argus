@@ -134,8 +134,24 @@ cargo test --workspace --all-targets
   web assets under `/usr/share/argus/web`, data under `/var/lib/argus`.
   `argus-worker` needs `SupplementaryGroups=kvm` and `/dev/kvm`; API can use
   `MemoryDenyWriteExecute=true`.
-- Containers: build `deploy/docker/argus-api.Dockerfile` and
-  `argus-worker.Dockerfile`; production Compose in `deploy/compose.prod.yaml`.
+- Containers/Compose: `deploy/compose.prod.yaml` avvia PostgreSQL, API/UI e
+  worker con immagini self-contained (`deploy/docker/argus-api.Dockerfile`,
+  `deploy/docker/argus-worker.Dockerfile`; la UI WASM viene compilata nella
+  stage `web-builder`). Usare `scripts/compose.sh` così da caricare sempre
+  `deploy/.env`:
+  ```bash
+  cp deploy/.env.example deploy/.env
+  # impostare POSTGRES_PASSWORD, KVM_GID=$(stat -c '%g' /dev/kvm),
+  # ARGUS_LINUX_IMAGE=/percorso/argus-linux-golden.qcow2
+  ./scripts/compose.sh up -d --build
+  ./scripts/compose.sh exec -T api argusctl admin key-create \
+    --name admin --scopes submit,read,admin
+  ```
+  Il worker richiede `/dev/kvm` (GID passato con `group_add`) e la golden
+  image montata in `/var/lib/argus/images/linux-debian-minimal.qcow2`; i dati
+  API/worker condividono il volume `argus_data`. UI su
+  `http://127.0.0.1:8080/ui/`; `./scripts/compose.sh ps/logs` per diagnostica
+  e `down` per fermare mantenendo i volumi. `down -v` cancella DB e dati.
 - SBOM: `scripts/sbom.sh` uses `cargo-cyclonedx` and writes one
   `target/sbom/<crate>.cdx.json` per workspace crate; CI uploads the directory.
 
