@@ -27,6 +27,28 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 - Integration tests for API, worker, local blob store, and PostgreSQL repository.
 - Docker Compose PostgreSQL service pinned by digest, with healthcheck, init
   script, `.env.example`, and a matching CI service container.
+- `Hypervisor` port and `VmHandle`/`GuestIdentity`/`SampleLaunch`/`ExecutionReceipt`/
+  `CollectedArtifact` types plus typed `HypervisorError` in `argus-domain`.
+- `QemuHypervisor` backend: per-run qcow2 overlay via `qemu-img` (no shell/sudo),
+  QMP Unix-socket client, QGA virtio-serial client with chunked file transfer,
+  sample checksum verification, launcher job/resume/result handshake, Sysmon EVTX
+  collection, isolated QEMU user-mode network (`restrict=on`, loopback `hostfwd`
+  only for Frida), `filter-dump` capture, idempotent cleanup, and stale-run
+  reconciliation.
+- `QemuConfig` settings and `ARGUS_QEMU_*`/`ARGUS_GOLDEN_IMAGE`/`ARGUS_VM_*`
+  overrides in `argus-config`.
+- `FakeHypervisor` test double in `argus-testkit`.
+- Tests for QEMU argument isolation, QMP/QGA protocol behavior, overlay creation,
+  real dummy-VM boot/cleanup on KVM, QGA timeouts, and orphan reconciliation.
+- M3 Golden Image pipeline under `guest/windows/`: Packer QEMU builder and
+  variables, Windows 10/11 Autounattend, guest-side PowerShell provisioning
+  (QGA, Sysmon, Frida, launcher, profile hardening, synthetic bait, cleanup,
+  readiness, marker), Sysmon 15.x config, Frida 17.x trace script/API list,
+  standalone Rust `argus-launcher` (portable core tests + Windows FFI),
+  version lock template, host-side bash prepare/build/manifest/smoke scripts,
+  and image manifest/marker schemas.
+- Golden Image documentation and M2/M3 runtime contract (launcher job/started/
+  resume/result files, image marker, Sysmon export, isolated QEMU networking).
 
 ### Changed
 

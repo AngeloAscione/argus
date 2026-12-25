@@ -23,6 +23,19 @@ Introduce a Windows guest component in Rust:
 QGA may remain for service operations such as ping/clock, but must never execute
 the sample as SYSTEM.
 
+## Implementation note (M2)
+
+M2 never executes the sample with QGA. The guest contract is:
+
+- `C:\ProgramData\ARGUS\run\job.json`: `{"sample_path": "...", "timeout_seconds": N}`
+- `C:\ProgramData\ARGUS\run\started.json`: `{"pid": <u32>}`
+- `C:\ProgramData\ARGUS\run\resume.flag`: written by the host after instrumentation
+- `C:\ProgramData\ARGUS\run\result.json`: `{"exit_code": <i32|null>, "timed_out": <bool>}`
+
+The host triggers the `ArgusLauncher` scheduled task, which runs as the standard
+`argus` user. QGA is limited to file transfer, checksum/export commands, and
+starting the scheduled task.
+
 ## Consequences
 
 - Correct privilege model and earlier Frida visibility.

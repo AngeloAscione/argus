@@ -1,0 +1,131 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://argus.invalid/schemas/golden-image-marker-1.0.json",
+  "title": "ARGUS Golden Image Guest Marker",
+  "description": "Rich guest marker written to C:\\ProgramData\\ARGUS\\image-marker.json by provisioning/step-write-marker.ps1. C:\\ProgramData\\ARGUS\\image-id.txt holds only the image_id line.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "type",
+    "image_id",
+    "built_at_utc",
+    "lock_sha256",
+    "hostname",
+    "windows",
+    "versions",
+    "configs",
+    "launcher",
+    "frida",
+    "paths"
+  ],
+  "properties": {
+    "schema_version": { "const": "1.0" },
+    "type": { "const": "argus.golden_image.marker" },
+    "image_id": { "type": "string", "pattern": "^argus-win-x86_64-[0-9a-f]{16}$" },
+    "built_at_utc": { "type": "string", "format": "date-time" },
+    "lock_sha256": { "$ref": "#/$defs/sha256" },
+    "hostname": { "type": "string", "minLength": 1 },
+    "windows": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["product_name", "display_version", "build", "ubr", "family", "architecture"],
+      "properties": {
+        "product_name": { "type": "string" },
+        "display_version": { "type": "string" },
+        "build": { "type": "string" },
+        "ubr": { "type": ["integer", "string", "null"] },
+        "family": { "type": "string", "enum": ["windows-10", "windows-11", "windows-unknown"] },
+        "architecture": { "const": "x86_64" }
+      }
+    },
+    "versions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["windows", "virtio_win", "qemu_guest_agent", "qemu_host", "sysmon", "frida_server", "argus_launcher"],
+      "properties": {
+        "windows": { "type": "string", "minLength": 1 },
+        "virtio_win": { "type": "string", "minLength": 1 },
+        "qemu_guest_agent": { "type": "string", "minLength": 1 },
+        "qemu_host": { "type": "string", "minLength": 1 },
+        "sysmon": { "type": "string", "minLength": 1 },
+        "frida_server": { "type": "string", "minLength": 1 },
+        "argus_launcher": { "type": "string", "minLength": 1 }
+      }
+    },
+    "configs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sysmon", "frida_script", "frida_api_list"],
+      "properties": {
+        "sysmon": { "$ref": "#/$defs/versionedSha" },
+        "frida_script": { "$ref": "#/$defs/versionedSha" },
+        "frida_api_list": { "$ref": "#/$defs/versionedSha" }
+      }
+    },
+    "launcher": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["path", "task_name", "run_dir", "job_file", "started_file", "resume_flag", "result_file"],
+      "properties": {
+        "path": { "const": "C:\\ProgramData\\ARGUS\\argus-launcher.exe" },
+        "task_name": { "const": "ArgusLauncher" },
+        "run_dir": { "const": "C:\\ProgramData\\ARGUS\\run" },
+        "job_file": { "const": "C:\\ProgramData\\ARGUS\\run\\job.json" },
+        "started_file": { "const": "C:\\ProgramData\\ARGUS\\run\\started.json" },
+        "resume_flag": { "const": "C:\\ProgramData\\ARGUS\\run\\resume.flag" },
+        "result_file": { "const": "C:\\ProgramData\\ARGUS\\run\\result.json" }
+      }
+    },
+    "frida": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["task_name", "listen_host", "port"],
+      "properties": {
+        "task_name": { "const": "ArgusFridaServer" },
+        "listen_host": { "type": "string", "minLength": 1 },
+        "port": { "const": 27042 }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "argus_root",
+        "config_dir",
+        "bin_dir",
+        "run_dir",
+        "out_dir",
+        "sample_dir",
+        "sample_path",
+        "sysmon_evtx",
+        "image_marker",
+        "image_id_file"
+      ],
+      "properties": {
+        "argus_root": { "const": "C:\\ProgramData\\ARGUS" },
+        "config_dir": { "const": "C:\\ProgramData\\ARGUS\\config" },
+        "bin_dir": { "const": "C:\\ProgramData\\ARGUS\\bin" },
+        "run_dir": { "const": "C:\\ProgramData\\ARGUS\\run" },
+        "out_dir": { "const": "C:\\ProgramData\\ARGUS\\out" },
+        "sample_dir": { "const": "C:\\Users\\Public\\Downloads" },
+        "sample_path": { "const": "C:\\Users\\Public\\Downloads\\argus-sample.bin" },
+        "sysmon_evtx": { "const": "C:\\ProgramData\\ARGUS\\out\\sysmon.evtx" },
+        "image_marker": { "const": "C:\\ProgramData\\ARGUS\\image-marker.json" },
+        "image_id_file": { "const": "C:\\ProgramData\\ARGUS\\image-id.txt" }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "versionedSha": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "sha256"],
+      "properties": {
+        "version": { "type": "string", "minLength": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" }
+      }
+    }
+  }
+}

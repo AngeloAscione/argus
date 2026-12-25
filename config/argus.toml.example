@@ -15,3 +15,21 @@ worker_heartbeat_seconds = 15
 worker_poll_interval_ms = 250
 boot_timeout_seconds = 120
 collect_timeout_seconds = 120
+
+[qemu]
+binary = "qemu-system-x86_64"
+img_binary = "qemu-img"
+golden_image = "/var/lib/argus/images/windows-10-x64.qcow2"
+memory_mb = 4096
+vcpus = 2
+qmp_timeout_seconds = 30
+ready_poll_interval_ms = 250
+frida_guest_port = 27042
+launcher_task_name = "ArgusLauncher"
+launcher_job_path = 'C:\ProgramData\ARGUS\run\job.json'
+launcher_started_path = 'C:\ProgramData\ARGUS\run\started.json'
+launcher_resume_path = 'C:\ProgramData\ARGUS\run\resume.flag'
+launcher_result_path = 'C:\ProgramData\ARGUS\run\result.json'
+guest_sample_path = 'C:\Users\Public\Downloads\argus-sample.bin'
+image_marker_path = 'C:\ProgramData\ARGUS\image-id.txt'
+sysmon_export_path = 'C:\ProgramData\ARGUS\out\sysmon.evtx'

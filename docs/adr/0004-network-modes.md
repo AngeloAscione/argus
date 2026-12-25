@@ -22,6 +22,16 @@ Create a network per analysis and support two modes:
 `nat` is forbidden for untrusted samples. Capture runs on the per-run interface
 only, with snaplen, rotation, size cap, and a guaranteed cleanup guard.
 
+## Implementation note (M2)
+
+For the first implementation, `isolated` is realized per-run with QEMU user-mode
+networking and `restrict=on`, which prevents guest→host and guest→Internet
+reachability. The only forwarding rule is a loopback `hostfwd` to guest port
+27042 for management (Frida). QEMU `filter-dump` captures the netdev into a
+per-run `traffic.pcap` without host privileges. A per-run network namespace or
+bridge remains an option for `simulated`/multi-host profiles and can replace the
+backend behind the same policy without enabling NAT.
+
 ## Consequences
 
 - Malware cannot reach Internet or host services; tests can prove it.

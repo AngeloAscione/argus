@@ -1,0 +1,365 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://argus.invalid/schemas/golden-image-manifest-1.0.json",
+  "title": "ARGUS Golden Image Manifest",
+  "description": "Provenance manifest emitted by guest/windows/scripts/manifest.sh after a Packer QEMU build.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "manifest_type",
+    "generated_at_utc",
+    "image_id",
+    "image",
+    "lock",
+    "windows",
+    "qemu",
+    "virtio_win",
+    "artifacts",
+    "configs",
+    "expected_guest_marker",
+    "guest_marker",
+    "builder"
+  ],
+  "properties": {
+    "schema_version": {
+      "const": "1.0"
+    },
+    "manifest_type": {
+      "const": "argus.golden_image.manifest"
+    },
+    "generated_at_utc": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "image_id": {
+      "type": "string",
+      "pattern": "^argus-win-x86_64-[0-9a-f]{16}$"
+    },
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filename",
+        "format",
+        "size_bytes",
+        "virtual_size_bytes",
+        "sha256",
+        "read_only"
+      ],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "type": "string",
+          "enum": [
+            "qcow2"
+          ]
+        },
+        "size_bytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "virtual_size_bytes": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "read_only": {
+          "type": "boolean"
+        }
+      }
+    },
+    "lock": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filename",
+        "sha256",
+        "schema_version"
+      ],
+      "properties": {
+        "filename": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "schema_version": {
+          "const": "1.0"
+        }
+      }
+    },
+    "windows": {
+      "type": "object",
+      "required": [
+        "family",
+        "architecture",
+        "version",
+        "edition_index",
+        "iso_file",
+        "iso_sha256"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "family": {
+          "type": "string",
+          "minLength": 1
+        },
+        "architecture": {
+          "const": "x86_64"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "edition_index": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "iso_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "iso_sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    },
+    "qemu": {
+      "type": "object",
+      "required": [
+        "host_version",
+        "binary",
+        "binary_sha256"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "host_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binary": {
+          "type": "string",
+          "minLength": 1
+        },
+        "binary_sha256": {
+          "$ref": "#/$defs/nullableSha256"
+        }
+      }
+    },
+    "virtio_win": {
+      "type": "object",
+      "required": [
+        "version",
+        "iso_file",
+        "iso_sha256",
+        "guest_agent_msi",
+        "driver_dir"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "iso_file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "iso_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "guest_agent_msi": {
+          "type": "string",
+          "minLength": 1
+        },
+        "driver_dir": {
+          "type": "string",
+          "enum": [
+            "w10",
+            "w11"
+          ]
+        }
+      }
+    },
+    "artifacts": {
+      "type": "object",
+      "required": [
+        "sysmon",
+        "frida_server",
+        "argus_launcher"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sysmon": {
+          "$ref": "#/$defs/artifact"
+        },
+        "frida_server": {
+          "$ref": "#/$defs/artifact"
+        },
+        "argus_launcher": {
+          "$ref": "#/$defs/artifact"
+        }
+      }
+    },
+    "configs": {
+      "type": "object",
+      "required": [
+        "sysmon",
+        "frida_script",
+        "frida_api_list"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "sysmon": {
+          "$ref": "#/$defs/config"
+        },
+        "frida_script": {
+          "$ref": "#/$defs/config"
+        },
+        "frida_api_list": {
+          "$ref": "#/$defs/config"
+        }
+      }
+    },
+    "expected_guest_marker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "image_id",
+        "lock_sha256",
+        "image_id_file",
+        "marker_file"
+      ],
+      "properties": {
+        "image_id": {
+          "$ref": "#/$defs/imageId"
+        },
+        "lock_sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "image_id_file": {
+          "const": "C:\\ProgramData\\ARGUS\\image-id.txt"
+        },
+        "marker_file": {
+          "const": "C:\\ProgramData\\ARGUS\\image-marker.json"
+        }
+      }
+    },
+    "guest_marker": {
+      "description": "Optional copy of the guest image-marker.json read during smoke testing; must validate against scripts/image-marker.schema.json when present.",
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "builder": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packer_version",
+        "qemu_version",
+        "source_commit"
+      ],
+      "properties": {
+        "packer_version": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "qemu_version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source_commit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    }
+  },
+  "$defs": {
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "nullableSha256": {
+      "oneOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/sha256"
+        }
+      ]
+    },
+    "imageId": {
+      "type": "string",
+      "pattern": "^argus-win-x86_64-[0-9a-f]{16}$"
+    },
+    "artifact": {
+      "type": "object",
+      "required": [
+        "version",
+        "file",
+        "sha256"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        },
+        "source": {
+          "type": "string"
+        }
+      }
+    },
+    "config": {
+      "type": "object",
+      "required": [
+        "version",
+        "source",
+        "file",
+        "sha256"
+      ],
+      "additionalProperties": true,
+      "properties": {
+        "version": {
+          "type": "string",
+          "minLength": 1
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sha256": {
+          "$ref": "#/$defs/sha256"
+        }
+      }
+    }
+  }
+}

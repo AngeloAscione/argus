@@ -107,13 +107,25 @@ a sample that may already have run is never silently retried.
 ## Hypervisor and guest boundary
 
 - **Default backend:** direct QEMU/KVM via QMP and `qemu-img`; no `libvirtd`.
-- **Guest I/O:** QEMU Guest Agent over virtio-serial for service operations; a
-  Rust Windows launcher/agent will execute the sample as a non-privileged user,
-  suspended before resume. QGA must not execute the sample as SYSTEM.
-- **Frida:** same non-privileged guest user as the sample; management port only on
-  the host-only management network.
+  `QemuHypervisor` creates per-run qcow2 overlays, launches QEMU with
+  `-machine q35,accel=kvm -cpu host`, speaks QMP over a Unix socket, and cleans
+  up by QMP `quit`, child wait/kill, and run-directory removal.
+- **Network:** M2 uses QEMU user-mode networking with `restrict=on`
+  (`-netdev user,id=argusnet,restrict=on,...`), which blocks guest→host and
+  guest→Internet traffic. The only explicit forwarding rule is
+  `hostfwd=tcp:127.0.0.1:<ephemeral>-:27042` for the guest Frida server. Traffic
+  is captured by QEMU `filter-dump` into the per-run `traffic.pcap`.
+- **Guest I/O:** QEMU Guest Agent over virtio-serial for service operations. The
+  sample is never executed directly by QGA: QGA writes `C:\ProgramData\ARGUS\run\job.json`
+  and triggers the `ArgusLauncher` scheduled task, which runs as the
+  non-privileged `argus` user, starts the sample suspended, writes
+  `started.json` with the PID, waits for `resume.flag`, enforces the timeout,
+  and writes `result.json`.
+- **Frida:** same non-privileged guest user as the sample; host reaches port
+  27042 only through the per-run loopback forwarding rule.
 - **Golden image:** immutable backing file, integrity checked before use, manifest
-  recorded in every report.
+  recorded in every report; the guest marker `C:\ProgramData\ARGUS\image-id.txt`
+  is checked during readiness.
 
 ## Network modes
 

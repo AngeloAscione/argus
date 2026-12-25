@@ -1,0 +1,127 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  ARGUS Golden Image Sysmon configuration
+  File:    guest/windows/sysmon/argus-sysmon.xml
+  Version: 1.0.0
+  Target:  Sysmon 15.x (schema 4.90); update schemaversion if a newer major
+           Sysmon schema is pinned in versions.lock.json.
+  Hash:    pinned at build time in versions.lock.json (configs.sysmon.sha256)
+           and recorded in C:\ProgramData\ARGUS\image-marker.json.
+
+  Coverage (minimum required by ARGUS):
+    1  ProcessCreate          command line + hashes
+    2  FileCreateTime
+    3  NetworkConnect
+    5  ProcessTerminate
+    7  ImageLoad
+    8  CreateRemoteThread
+    10 ProcessAccess
+    11 FileCreate
+    12 RegistryEvent (key create/delete)
+    13 RegistryEvent (value set)
+    14 RegistryEvent (key/value rename)
+    17 PipeEvent (created)
+    18 PipeEvent (connected)
+    19 WmiEvent (filter)
+    20 WmiEvent (consumer)
+    21 WmiEvent (consumer-to-filter)
+    22 DnsQuery
+    23 FileDelete (archived; only logged when archive is configured)
+    25 ProcessTampering
+    26 FileDeleteDetected (requires Sysmon >= 15.0 / schema >= 4.60)
+
+  Filtering notes (Sysmon rule semantics):
+    - Same-field rules are OR; different-field rules are AND.
+    - Exclude rules take precedence over include rules.
+    - Empty onmatch="exclude" filters log all events of that type.
+    - ImageLoad: system DLL loads under System32/SysWOW64/WinSxS/SystemApps/
+      WindowsApps are excluded (the sample runs as non-admin `argus` and cannot
+      write there; dropped DLLs elsewhere are still logged).
+    - FileCreate / FileDelete / FileDeleteDetected: Prefetch and Windows Update
+      scratch paths are excluded.
+    - ProcessAccess: only commonly abused granted-access masks (first include
+      filter) and lsass.exe targets (second include filter) are logged to keep
+      Event ID 10 volume bounded; expand in M5 if needed.
+-->
+<Sysmon schemaversion="4.90">
+  <CheckRevocation>false</CheckRevocation>
+  <HashAlgorithms>sha256</HashAlgorithms>
+  <EventFiltering>
+    <!-- 1: ProcessCreate: log all except Sysmon's own helper to avoid recursion. -->
+    <ProcessCreate onmatch="exclude">
+      <Image condition="is">C:\Windows\Sysmon64.exe</Image>
+      <Image condition="is">C:\Windows\sysmon.exe</Image>
+    </ProcessCreate>
+
+    <!-- 2: FileCreateTime: log all. -->
+    <FileCreateTime onmatch="exclude"></FileCreateTime>
+
+    <!-- 3: NetworkConnect: log all (isolated management network, no real egress). -->
+    <NetworkConnect onmatch="exclude"></NetworkConnect>
+
+    <!-- 5: ProcessTerminate: log all. -->
+    <ProcessTerminate onmatch="exclude"></ProcessTerminate>
+
+    <!-- 7: ImageLoad: log non-system images loaded into any process. -->
+    <ImageLoad onmatch="exclude">
+      <ImageLoaded condition="begin with">C:\Windows\System32\</ImageLoaded>
+      <ImageLoaded condition="begin with">C:\Windows\SysWOW64\</ImageLoaded>
+      <ImageLoaded condition="begin with">C:\Windows\WinSxS\</ImageLoaded>
+      <ImageLoaded condition="begin with">C:\Windows\SystemApps\</ImageLoaded>
+      <ImageLoaded condition="begin with">C:\Program Files\WindowsApps\</ImageLoaded>
+    </ImageLoad>
+
+    <!-- 8: CreateRemoteThread: log all. -->
+    <CreateRemoteThread onmatch="exclude"></CreateRemoteThread>
+
+    <!-- 10: ProcessAccess: keep high-value access masks ... -->
+    <ProcessAccess onmatch="include">
+      <GrantedAccess condition="is">0x1010</GrantedAccess>
+      <GrantedAccess condition="is">0x1410</GrantedAccess>
+      <GrantedAccess condition="is">0x143a</GrantedAccess>
+      <GrantedAccess condition="is">0x0810</GrantedAccess>
+      <GrantedAccess condition="is">0x1f0fff</GrantedAccess>
+      <GrantedAccess condition="is">0x1f1fff</GrantedAccess>
+      <GrantedAccess condition="is">0x1f3fff</GrantedAccess>
+      <GrantedAccess condition="is">0x1fffff</GrantedAccess>
+    </ProcessAccess>
+
+    <!-- ... and any access targeting lsass.exe (separate include filter). -->
+    <ProcessAccess onmatch="include">
+      <TargetImage condition="end with">\lsass.exe</TargetImage>
+    </ProcessAccess>
+
+    <!-- 11: FileCreate: log all except Prefetch and update scratch. -->
+    <FileCreate onmatch="exclude">
+      <TargetFilename condition="begin with">C:\Windows\Prefetch\</TargetFilename>
+      <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+    </FileCreate>
+
+    <!-- 12/13/14: Registry create/delete, value set, rename: log all. -->
+    <RegistryEvent onmatch="exclude"></RegistryEvent>
+
+    <!-- 17/18: Named pipes created/connected: log all. -->
+    <PipeEvent onmatch="exclude"></PipeEvent>
+
+    <!-- 19/20/21: WMI filter, consumer, binding: log all. -->
+    <WmiEvent onmatch="exclude"></WmiEvent>
+
+    <!-- 22: DNS queries: log all. -->
+    <DnsQuery onmatch="exclude"></DnsQuery>
+
+    <!-- 23: FileDelete (archived; requires ArchiveDirectory to produce events). -->
+    <FileDelete onmatch="exclude">
+      <TargetFilename condition="begin with">C:\Windows\Prefetch\</TargetFilename>
+      <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+    </FileDelete>
+
+    <!-- 26: FileDeleteDetected: log file deletions (Sysmon >= 15.0). -->
+    <FileDeleteDetected onmatch="exclude">
+      <TargetFilename condition="begin with">C:\Windows\Prefetch\</TargetFilename>
+      <TargetFilename condition="begin with">C:\Windows\SoftwareDistribution\</TargetFilename>
+    </FileDeleteDetected>
+
+    <!-- 25: ProcessTampering (image hijack, hollowing, etc.): log all. -->
+    <ProcessTampering onmatch="exclude"></ProcessTampering>
+  </EventFiltering>
+</Sysmon>

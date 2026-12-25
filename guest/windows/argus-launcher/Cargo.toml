@@ -1,0 +1,29 @@
+[package]
+name = "argus-launcher"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+authors = ["Angelo Ascione"]
+license = "MIT OR Apache-2.0"
+publish = false
+description = "ARGUS Windows guest launcher: runs the sample suspended as the non-privileged analysis user and reports PID/exit status."
+
+# Standalone workspace: never part of the host ARGUS workspace and never
+# depends on host workspace crates. Zero external dependencies so the
+# portable core can be compile-checked/tested on Linux offline.
+[workspace]
+
+[[bin]]
+name = "argus-launcher"
+path = "src/main.rs"
+
+[lib]
+name = "argus_launcher"
+path = "src/lib.rs"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

@@ -1,0 +1,20 @@
+# Operator-supplied inputs and binaries (never commit)
+/artifacts/
+*.iso
+*.qcow2
+*.raw
+*.vmdk
+*.exe
+*.msi
+*.zip
+*.evtx
+*.pcap
+*.pcapng
+
+# Build outputs and Packer caches
+/build/
+/output/
+/packer/.packer/
+/packer/*.auto.pkrvars.hcl
+/packer/packer_cache/
+argus-launcher/target/

@@ -28,6 +28,7 @@ publish = false
 [workspace.dependencies]
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
+base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }
 hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
@@ -38,7 +39,7 @@ subtle = "2"
 tempfile = "3"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
-tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

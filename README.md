@@ -50,14 +50,14 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ## Stato del progetto
 
-Versione corrente: **0.1.0** (pre-alpha, milestone **M1 — Dominio e persistenza**).
+Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3 — Hypervisor e Golden Image**).
 
 | Milestone | Contenuto | Stato |
 |---|---|---|
 | M0 | Workspace Rust, toolchain, CI, docs, ADR, versioning | Base pronta |
 | M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API submit/status/cancel, worker core | Base pronta |
-| M2 | Hypervisor QEMU/KVM, overlay, QMP/QGA, rete isolata, cleanup | Pianificato |
-| M3 | Pipeline Golden Image Windows | Pianificato |
+| M2 | Hypervisor QEMU/KVM, overlay, QMP/QGA, rete isolata, cleanup, reconciler | Base pronta e verificata su KVM/QEMU locale |
+| M3 | Pipeline Golden Image Windows: Packer, autounattend, provisioning, Sysmon, Frida, launcher | Base pronta; build Windows da eseguire su host laboratorio con ISO/artefatti |
 | M4 | Analisi E2E benigna con Sysmon e report | Pianificato |
 | M5 | Cattura rete e trace Frida dettagliate | Pianificato |
 | M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
@@ -92,7 +92,7 @@ Dettagli in [`docs/architecture.md`](docs/architecture.md).
 
 ## Requisiti
 
-### Sviluppo (M0/M1)
+### Sviluppo (M0–M3)
 
 - Linux x86_64 (o macOS per lo sviluppo del solo codice host; l'E2E richiede Linux/KVM).
 - **Rust 1.100.1** — installato automaticamente da `rust-toolchain.toml` tramite `rustup`.
@@ -102,10 +102,11 @@ Dettagli in [`docs/architecture.md`](docs/architecture.md).
 - `just` opzionale per i task (`just check`, `just ci`).
 - `cargo-deny` opzionale in locale; eseguito in CI.
 
-### Laboratorio per l'analisi reale (da M2)
+### Laboratorio per l'analisi reale (M2+)
 
 - CPU x86_64 con virtualizzazione hardware (**KVM**) e, se il laboratorio è esso stesso una VM, nested virtualization abilitata.
-- Kernel Linux con KVM, **QEMU/KVM**, `qemu-img`, `qemu-ga` guest, `tcpdump`/`dumpcap` o motore di cattura equivalente.
+- Kernel Linux con KVM, **QEMU/KVM**, `qemu-img`; M2 usa `-machine q35,accel=kvm`, QMP/QGA e `filter-dump` di QEMU per il PCAP, senza `tcpdump` di sistema.
+- Per costruire la Golden Image (M3): Packer >= 1.10 con plugin QEMU >= 1.1.3, `genisoimage`/`mkisofs`/`xorriso`, `jq`, `sha256sum`, `socat`, Windows ISO, `virtio-win` ISO e artefatti pinned (Sysmon, Frida, launcher).
 - Almeno 8 GB di RAM (16 GB consigliati) e disco SSD con spazio per Golden Image, overlay e artefatti; ogni run deve avere quota esplicita.
 - **Windows 10/11 x64** ISO e driver `virtio-win` forniti separatamente dall'operatore: **non sono ridistribuiti** nel repository.
 - Tool versionati e documentati nella Golden Image: Sysmon + configurazione XML, Frida server, QEMU Guest Agent, launcher/agente Rust, configurazione di rete.
@@ -196,7 +197,24 @@ Endpoint M1:
 - `GET /healthz`, `GET /readyz` — health/readiness non autenticati.
 - Tutte le route `/api/v1/*` richiedono `Authorization: Bearer <ARGUS_API_KEY>` (eccetto `openapi.json`).
 
-`argus-worker` fornisce il core di claim/lease/heartbeat/reconciliazione ed è coperto da test con `FakeJobHandler`; il worker eseguibile con backend QEMU/KVM arriva in M2. `argus-hypervisor`, `argus-collectors`, `argus-analysis`, `argus-report` (STIX) e `web/` restano da implementare secondo la roadmap.
+- `argus-worker` fornisce il core di claim/lease/heartbeat/reconciliazione ed è coperto da test con `FakeJobHandler`; il wiring del worker con il backend QEMU/KVM arriva in M4. `argus-hypervisor` implementa il backend QEMU/KVM (M2) ed è testato con QMP/QGA mock e un boot reale di VM dummy su KVM. `argus-collectors`, `argus-analysis`, `argus-report` (STIX) e `web/` restano da implementare secondo la roadmap.
+
+### Golden Image (M3)
+
+La pipeline completa è in [`guest/windows/`](guest/windows/README.md):
+
+```bash
+cd guest/windows
+scripts/prepare-artifacts.sh --help
+scripts/build.sh --help
+scripts/smoke-test.sh --help
+```
+
+- Script host-side: `guest/windows/scripts/*.sh` (bash, eseguiti sull'host Linux).
+- Provisioning guest-side: `guest/windows/provisioning/*.ps1`, eseguiti **dentro Windows** al primo logon da `Autounattend.xml`; non richiedono PowerShell sull'host.
+- Build Packer/autounattend, Sysmon config, Frida trace, launcher Rust e manifest/schema in `guest/windows/`.
+- Windows ISO, virtio-win ISO, Sysmon, Frida e `argus-launcher.exe` sono input dell'operatore, mai committati.
+- La build Windows reale deve essere eseguita su un host laboratorio con KVM, Packer e gli artefatti; in questo ambiente non sono stati eseguiti Packer né provisioning Windows.
 
 ## Struttura del repository
 
@@ -234,7 +252,7 @@ argus_rust/
 │   ├── operations.md
 │   ├── versioning.md
 │   └── adr/
-├── guest/windows/            # pipeline Golden Image (M3)
+├── guest/windows/            # pipeline Golden Image (M3): packer, provisioning, launcher, scripts
 ├── web/                      # frontend Rust/WASM (M7)
 ├── fixtures/                 # sole fixture sintetiche/benigne sanificate
 ├── deploy/                   # systemd, nftables, container

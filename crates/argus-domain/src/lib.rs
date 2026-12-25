@@ -6,12 +6,17 @@
 
 mod analysis;
 mod error;
+mod hypervisor;
 mod id;
 mod ports;
 mod status;
 
 pub use analysis::{Analysis, ArtifactRecord, ReconcileReport, SampleRecord};
 pub use error::{DomainError, StoreError};
+pub use hypervisor::{
+    CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor, HypervisorError, SampleLaunch,
+    VmHandle,
+};
 pub use id::{AnalysisId, SampleSha256};
 pub use ports::{AnalysisRepository, BlobStore, StoredBlob};
 pub use status::AnalysisStatus;

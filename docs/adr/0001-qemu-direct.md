@@ -22,6 +22,14 @@ Use QEMU/KVM directly from Rust:
 Keep the hypervisor behind an `argus-hypervisor` port so a libvirt backend can be
 added later without changing the domain or orchestrator.
 
+## Implementation note (M2)
+
+`QemuHypervisor` uses `qemu-img create -f qcow2 -F qcow2 -b <golden> <overlay>`,
+QMP over a Unix socket for capabilities/status/quit, QGA over the virtio-serial
+chardev socket for guest file/exec operations, and a restricted QEMU user-mode
+network (no NAT) for isolation. `qemu-img` and QEMU are invoked through argument
+vectors without a shell or sudo.
+
 ## Consequences
 
 - Fewer daemons and privileges; no `virsh` subprocess and no payload in argv.

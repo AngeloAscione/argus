@@ -1,0 +1,155 @@
+{
+  "schema_version": "1.0",
+  "manifest_type": "argus.golden_image.manifest",
+  "generated_at_utc": "2026-01-01T00:00:00Z",
+  "image_id": "argus-win-x86_64-0123456789abcdef",
+  "image": {
+    "filename": "argus-windows-golden.qcow2",
+    "format": "qcow2",
+    "size_bytes": 1234567890,
+    "virtual_size_bytes": 64424509440,
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "read_only": true
+  },
+  "lock": {
+    "filename": "versions.lock.json",
+    "sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "schema_version": "1.0"
+  },
+  "windows": {
+    "family": "windows-10-or-11",
+    "architecture": "x86_64",
+    "version": "Windows 10 22H2 build 19045",
+    "edition_index": 1,
+    "iso_file": "windows-10-22h2-x64.iso",
+    "iso_sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+  },
+  "qemu": {
+    "host_version": "9.0.2",
+    "binary": "qemu-system-x86_64",
+    "binary_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+  },
+  "virtio_win": {
+    "version": "0.1.262-1",
+    "iso_file": "virtio-win-0.1.262.iso",
+    "iso_sha256": "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd",
+    "guest_agent_msi": "guest-agent/qemu-ga-x86_64.msi",
+    "driver_dir": "w10",
+    "note": "Set driver_dir to w11 and edit DriverPaths for Windows 11 builds."
+  },
+  "artifacts": {
+    "sysmon": {
+      "version": "15.15.0",
+      "file": "Sysmon64.exe",
+      "sha256": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee"
+    },
+    "frida_server": {
+      "version": "17.32.3",
+      "file": "frida-server.exe",
+      "sha256": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "source": "frida-server-17.32.3-windows-x86_64.exe renamed to frida-server.exe"
+    },
+    "argus_launcher": {
+      "version": "0.1.0",
+      "file": "argus-launcher.exe",
+      "sha256": "1111111111111111111111111111111111111111111111111111111111111111",
+      "source": "built from guest/windows/argus-launcher (see README)"
+    }
+  },
+  "configs": {
+    "sysmon": {
+      "version": "1.0.0",
+      "source": "sysmon/argus-sysmon.xml",
+      "file": "argus-sysmon.xml",
+      "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    "frida_script": {
+      "version": "1.0.0",
+      "source": "frida/argus-trace.js",
+      "file": "argus-trace.js",
+      "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+    },
+    "frida_api_list": {
+      "version": "1.0.0",
+      "source": "frida/api-list.json",
+      "file": "api-list.json",
+      "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+    }
+  },
+  "expected_guest_marker": {
+    "image_id": "argus-win-x86_64-0123456789abcdef",
+    "lock_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "image_id_file": "C:\\ProgramData\\ARGUS\\image-id.txt",
+    "marker_file": "C:\\ProgramData\\ARGUS\\image-marker.json"
+  },
+  "guest_marker": {
+    "schema_version": "1.0",
+    "type": "argus.golden_image.marker",
+    "image_id": "argus-win-x86_64-0123456789abcdef",
+    "built_at_utc": "2026-01-01T00:00:00Z",
+    "lock_sha256": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "hostname": "ARGUS-GOLDEN",
+    "windows": {
+      "product_name": "Windows 10 Pro",
+      "display_version": "22H2",
+      "build": "19045",
+      "ubr": 3803,
+      "family": "windows-10",
+      "architecture": "x86_64"
+    },
+    "versions": {
+      "windows": "Windows 10 22H2 build 19045",
+      "virtio_win": "0.1.262-1",
+      "qemu_guest_agent": "0.1.262-1",
+      "qemu_host": "9.0.2",
+      "sysmon": "15.15.0",
+      "frida_server": "17.32.3",
+      "argus_launcher": "0.1.0"
+    },
+    "configs": {
+      "sysmon": {
+        "version": "1.0.0",
+        "sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+      },
+      "frida_script": {
+        "version": "1.0.0",
+        "sha256": "3333333333333333333333333333333333333333333333333333333333333333"
+      },
+      "frida_api_list": {
+        "version": "1.0.0",
+        "sha256": "4444444444444444444444444444444444444444444444444444444444444444"
+      }
+    },
+    "launcher": {
+      "path": "C:\\ProgramData\\ARGUS\\argus-launcher.exe",
+      "task_name": "ArgusLauncher",
+      "run_dir": "C:\\ProgramData\\ARGUS\\run",
+      "job_file": "C:\\ProgramData\\ARGUS\\run\\job.json",
+      "started_file": "C:\\ProgramData\\ARGUS\\run\\started.json",
+      "resume_flag": "C:\\ProgramData\\ARGUS\\run\\resume.flag",
+      "result_file": "C:\\ProgramData\\ARGUS\\run\\result.json"
+    },
+    "frida": {
+      "task_name": "ArgusFridaServer",
+      "listen_host": "0.0.0.0",
+      "port": 27042
+    },
+    "paths": {
+      "argus_root": "C:\\ProgramData\\ARGUS",
+      "config_dir": "C:\\ProgramData\\ARGUS\\config",
+      "bin_dir": "C:\\ProgramData\\ARGUS\\bin",
+      "run_dir": "C:\\ProgramData\\ARGUS\\run",
+      "out_dir": "C:\\ProgramData\\ARGUS\\out",
+      "sample_dir": "C:\\Users\\Public\\Downloads",
+      "sample_path": "C:\\Users\\Public\\Downloads\\argus-sample.bin",
+      "sysmon_evtx": "C:\\ProgramData\\ARGUS\\out\\sysmon.evtx",
+      "image_marker": "C:\\ProgramData\\ARGUS\\image-marker.json",
+      "image_id_file": "C:\\ProgramData\\ARGUS\\image-id.txt"
+    }
+  },
+  "builder": {
+    "packer_version": "1.11.2",
+    "qemu_version": "9.0.2",
+    "source_commit": null
+  }
+}

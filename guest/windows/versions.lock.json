@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "lock_id": "argus-windows-golden",
+  "notes": "Template lock. Entries with sha256=null MUST be filled by the operator (or via build/prepare-artifacts.sh --fill) and checked against upstream-published hashes before building. Guest provisioning refuses to proceed while any required hash is missing or mismatched.",
+  "windows": {
+    "family": "windows-10-or-11",
+    "architecture": "x86_64",
+    "version": "REPLACE_WITH_WINDOWS_BUILD (e.g. Windows 10 22H2 build 19045 / Windows 11 24H2 build 26100)",
+    "edition_index": 1,
+    "iso_file": "windows.iso",
+    "iso_sha256": null
+  },
+  "qemu": {
+    "host_version": "REPLACE_WITH_PINNED_QEMU_VERSION (e.g. 9.0.2)",
+    "binary": "qemu-system-x86_64",
+    "binary_sha256": null
+  },
+  "virtio_win": {
+    "version": "REPLACE_WITH_VIRTIO_WIN_RELEASE (e.g. 0.1.262-1)",
+    "iso_file": "virtio-win.iso",
+    "iso_sha256": null,
+    "guest_agent_msi": "guest-agent/qemu-ga-x86_64.msi",
+    "driver_dir": "w10",
+    "note": "Set driver_dir to w11 and edit autounattend/Autounattend.xml DriverPaths when building a Windows 11 image."
+  },
+  "artifacts": {
+    "sysmon": {
+      "version": "15.15.0",
+      "file": "Sysmon64.exe",
+      "sha256": null
+    },
+    "frida_server": {
+      "version": "17.32.3",
+      "file": "frida-server.exe",
+      "sha256": null,
+      "source": "frida-server-<version>-windows-x86_64.exe renamed to frida-server.exe"
+    },
+    "argus_launcher": {
+      "version": "0.1.0",
+      "file": "argus-launcher.exe",
+      "sha256": null,
+      "source": "built from guest/windows/argus-launcher (see README)"
+    }
+  },
+  "configs": {
+    "sysmon": {
+      "version": "1.0.0",
+      "source": "sysmon/argus-sysmon.xml",
+      "file": "argus-sysmon.xml",
+      "sha256": null
+    },
+    "frida_script": {
+      "version": "1.0.0",
+      "source": "frida/argus-trace.js",
+      "file": "argus-trace.js",
+      "sha256": null
+    },
+    "frida_api_list": {
+      "version": "1.0.0",
+      "source": "frida/api-list.json",
+      "file": "api-list.json",
+      "sha256": null
+    }
+  }
+}

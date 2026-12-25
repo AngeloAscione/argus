@@ -3,7 +3,7 @@
 > Contratto operativo per agenti di coding e sviluppatori.
 > Leggere questo file prima di qualsiasi modifica. In caso di conflitto tra questo documento e il codice legacy, vince questo documento.
 >
-> **Stato:** repository Rust `argus_rust/` con M0 completo e base M1 implementata (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease e test. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
+> **Stato:** repository Rust `argus_rust/` con M0, M1 e base M2/M3 implementate (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease, hypervisor QEMU/KVM diretto (overlay, QMP, QGA, rete `restrict=on`, cleanup, reconciler) e pipeline Golden Image Windows in `guest/windows/`. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
 
 ---
 
@@ -24,9 +24,11 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 - CI GitHub Actions per formato, Clippy, test e `cargo-deny`; Dependabot configurato.
 - M1 implementato: `Analysis`/`SampleRecord`/`ArtifactRecord` e porte repository/blob in `argus-domain`; migrazioni PostgreSQL, repository, coda con lease e riconciliazione in `argus-store`; object store content-addressed locale; API `axum` con upload streaming, API key, errori RFC 9457, paginazione a cursore e OpenAPI 3.1 in `/api/v1/openapi.json`; worker core con heartbeat/cancel/failure e `FakeJobHandler` in `argus-testkit`; test di integrazione API/worker/PostgreSQL.
 - PostgreSQL di sviluppo e test è dockerizzato in `compose.yaml` (immagine pinned by digest, healthcheck, volume, init script); `ARGUS_TEST_DATABASE_URL` è la via primaria per i test, con fallback dev opzionale `ARGUS_TEST_EMBEDDED=1`.
-- `argus-worker` è ancora una libreria core: il binario con backend QEMU/KVM arriva in M2. `argus-hypervisor`, `argus-collectors`, `argus-analysis`, STIX e `web/` restano da implementare.
+- M2 implementato: porta `Hypervisor` in `argus-domain`, `QemuHypervisor` con overlay qcow2 (senza sudo/shell), QMP Unix socket, QGA virtio-serial (file/exec), rete QEMU user-mode `restrict=on` con solo `hostfwd` loopback per Frida, `filter-dump` PCAP, contratto launcher job/started/resume/result, export Sysmon EVTX, cleanup idempotente e reconciliazione run stale; test QMP/QGA mock e boot reale di VM dummy su KVM.
+- M3 implementato in `guest/windows/`: Packer QEMU, Autounattend Windows 10/11, provisioning PowerShell guest-side, Sysmon XML, Frida 17 trace script/API list, launcher Rust standalone (13 test core), version lock, script host-side bash per prepare/build/manifest/smoke test e manifest/schema.
+- `argus-worker` è ancora una libreria core: il job handler reale con QEMU e il binario worker arrivano in M4. `argus-collectors`, `argus-analysis`, STIX e `web/` restano da implementare.
 - Il prototipo Python originale è stato spostato integralmente in `../legacy/` (fuori dal nuovo repo): `vm-manager/`, ISO, video, `results/`, `malware_samples/`, `binary_test/`, `prova.xml`, `evtxtract`, `test_qemu_agent/`, `win10-net.xml`, `venv/`.
-- La Golden Image Windows non è ancora ricostruibile: la pipeline dichiarativa è prevista in M3 (`guest/windows/`). Gli ISO e i campioni restano fuori dal repository.
+- La Golden Image Windows è ricostruibile dalla pipeline dichiarativa in `guest/windows/` solo con input operatore (Windows ISO, virtio-win, Sysmon, Frida, launcher): la build Windows reale non è stata eseguita in questo ambiente e gli ISO/campioni restano fuori dal repository.
 
 ### 1.2 Mappa legacy → rewrite
 
@@ -547,6 +549,7 @@ Comandi operativi in M1:
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
+cargo test -p argus-hypervisor -- --nocapture
 cargo run -p argus-cli -- version
 
 # PostgreSQL locale e test di integrazione (Docker Compose)
@@ -555,7 +558,15 @@ set -a; . ./.env; set +a
 cargo test --workspace --all-targets
 just test-db
 just db-down
+
+# Golden Image M3 (host Linux; richiede Packer + ISO/artefatti operatore)
+cd guest/windows
+scripts/prepare-artifacts.sh --help
+scripts/build.sh --help
+scripts/smoke-test.sh --help
 ```
+
+I test `argus-hypervisor` reali richiedono `/usr/bin/qemu-system-x86_64`, `/usr/bin/qemu-img` e `/dev/kvm`; se assenti vengono saltati con messaggio esplicito. Il test di boot dummy usa una VM senza guest OS per verificare QMP, overlay, PCAP, pidfile e cleanup.
 
 Alternativa senza Docker per il solo test PostgreSQL: `ARGUS_TEST_EMBEDDED=1 cargo test -p argus-store --test postgres`.
 

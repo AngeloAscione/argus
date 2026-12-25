@@ -4,7 +4,8 @@
 
 use argus_domain::{
     Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore,
-    ReconcileReport, SampleRecord, SampleSha256, StoreError, StoredBlob,
+    CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor, HypervisorError,
+    ReconcileReport, SampleLaunch, SampleRecord, SampleSha256, StoreError, StoredBlob, VmHandle,
 };
 use argus_orchestrator::{JobContext, JobHandler, JobOutcome, OrchestratorError};
 use async_trait::async_trait;
@@ -351,6 +352,120 @@ impl FakeJobHandler {
         Self {
             behavior: FakeBehavior::CancelAt(status),
         }
+    }
+}
+
+/// Deterministic in-memory hypervisor for tests.
+#[derive(Debug, Clone, Default)]
+pub struct FakeHypervisor {
+    calls: Arc<Mutex<Vec<String>>>,
+}
+
+impl FakeHypervisor {
+    /// Creates a fake hypervisor that records lifecycle calls.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Returns the recorded lifecycle calls in order.
+    pub fn calls(&self) -> Vec<String> {
+        self.lock_calls().clone()
+    }
+
+    fn lock_calls(&self) -> MutexGuard<'_, Vec<String>> {
+        self.calls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn record(&self, call: &str) {
+        self.lock_calls().push(call.to_string());
+    }
+}
+
+#[async_trait]
+impl Hypervisor for FakeHypervisor {
+    async fn provision(&self, analysis: &Analysis) -> Result<VmHandle, HypervisorError> {
+        self.record("provision");
+        Ok(VmHandle {
+            analysis_id: analysis.id,
+            run_key: format!("{}-{}", analysis.id, analysis.attempts),
+            run_dir: std::env::temp_dir()
+                .join("argus-fake")
+                .join(analysis.id.to_string()),
+            host_frida_port: 0,
+        })
+    }
+
+    async fn boot(
+        &self,
+        _vm: &VmHandle,
+        _timeout: std::time::Duration,
+    ) -> Result<(), HypervisorError> {
+        self.record("boot");
+        Ok(())
+    }
+
+    async fn wait_ready(
+        &self,
+        _vm: &VmHandle,
+        _timeout: std::time::Duration,
+    ) -> Result<GuestIdentity, HypervisorError> {
+        self.record("wait_ready");
+        Ok(GuestIdentity {
+            hostname: Some("argus-fake".into()),
+            image_marker: "fake-image".into(),
+        })
+    }
+
+    async fn transfer_sample(
+        &self,
+        _vm: &VmHandle,
+        _sample_sha: &SampleSha256,
+        _source_path: &Path,
+    ) -> Result<(), HypervisorError> {
+        self.record("transfer_sample");
+        Ok(())
+    }
+
+    async fn launch_sample(
+        &self,
+        _vm: &VmHandle,
+        _max_duration: std::time::Duration,
+    ) -> Result<SampleLaunch, HypervisorError> {
+        self.record("launch_sample");
+        Ok(SampleLaunch {
+            guest_pid: Some(4242),
+            started_at: OffsetDateTime::now_utc(),
+        })
+    }
+
+    async fn resume_sample(&self, _vm: &VmHandle) -> Result<(), HypervisorError> {
+        self.record("resume_sample");
+        Ok(())
+    }
+
+    async fn wait_sample(
+        &self,
+        _vm: &VmHandle,
+        _timeout: std::time::Duration,
+    ) -> Result<ExecutionReceipt, HypervisorError> {
+        self.record("wait_sample");
+        Ok(ExecutionReceipt {
+            finished_at: OffsetDateTime::now_utc(),
+            exit_code: Some(0),
+            timed_out: false,
+        })
+    }
+
+    async fn collect(&self, _vm: &VmHandle) -> Result<Vec<CollectedArtifact>, HypervisorError> {
+        self.record("collect");
+        Ok(Vec::new())
+    }
+
+    async fn cleanup(&self, _vm: &VmHandle) -> Result<(), HypervisorError> {
+        self.record("cleanup");
+        Ok(())
     }
 }
 

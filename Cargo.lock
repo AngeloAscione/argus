@@ -153,6 +153,18 @@ dependencies = [
 [[package]]
 name = "argus-hypervisor"
 version = "0.1.0"
+dependencies = [
+ "argus-config",
+ "argus-domain",
+ "async-trait",
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "time",
+ "tokio",
+ "tracing",
+]
 
 [[package]]
 name = "argus-orchestrator"
