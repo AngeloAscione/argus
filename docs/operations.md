@@ -1,8 +1,9 @@
 # Operations
 
 This document describes the intended production topology and operational rules.
-Exact systemd units and deployment manifests are added as the corresponding
-milestones are implemented.
+M7 deployment units and container recipes live in `deploy/systemd/` and
+`deploy/docker/`; `deploy/compose.prod.yaml` provides a baseline. The worker
+requires `/dev/kvm` and QEMU; API/worker expose internal metrics only.
 
 ## Local development database
 
@@ -37,6 +38,30 @@ cargo test --workspace --all-targets
 - **Network:** management/API network separate from analysis egress. Guest networks
   are per-run and default-deny; no NAT for untrusted samples.
 
+## Authentication and API
+
+- `auth.mode=dev`: one `ARGUS_API_KEY`, allowed only when `api_bind_addr` is
+  loopback; intended for local development.
+- `auth.mode=api_key`: keys are stored as SHA-256 hashes in `api_keys` with
+  scopes `submit`, `read`, `admin`, optional expiry and revocation. Create a
+  key once with `argusctl admin key create --name ... --scopes submit,read`.
+- Requests are rate-limited per key (`auth.rate_limit_per_minute`), carry
+  `X-Request-Id`, and submit/cancel/download/admin actions are written to
+  `audit_log`.
+- Admin image registration: `GET/POST /api/v1/admin/images` (scope `admin`) or
+  `argusctl admin image add/list`.
+- Raw sample download is disabled by default (`allow_sample_download=false`).
+- OIDC/OAuth2 PKCE remains a deployment integration with a real provider; the
+  API scope/audit model is ready for it (ADR-0009).
+
+## Web UI
+
+- Build: `scripts/build-web.sh` (Leptos 0.8 CSR → `web/dist/pkg` using
+  `wasm32-unknown-unknown` and matching `wasm-bindgen-cli`).
+- Serve: `ARGUS_WEB_DIR` (default `web/dist`); `argus-api` serves `/ui/` with
+  CSP, `nosniff`, `no-referrer`, `X-Frame-Options: DENY`. The UI calls
+  same-origin `/api/v1` and stores the API key only in browser `localStorage`.
+
 ## Configuration
 
 - Base defaults in `config/default.toml` (non-secret) plus environment overrides.
@@ -61,14 +86,23 @@ cargo test --workspace --all-targets
 
 ## Retention
 
-- Configurable per artifact kind (samples, PCAP, EVTX, NDJSON, reports, STIX).
-- Defaults should be conservative and documented before public deployment.
-- A separate cleanup job enforces retention and reports freed space; it must never
-  delete artifacts referenced by non-expired analyses or an active audit hold.
+- Defaults: 30 days for large derived artifacts (PCAP/NDJSON/trace), 90 days for
+  terminal analyses/reports/STIX; configurable via `retention.*` or flags.
+- Separate cleanup job: `argusctl retention cleanup [--dry-run]` and
+  `argus-retention.timer`; it protects `report`/`stix` during artifact pruning
+  and deletes CAS blobs only when no sample/artifact row references the hash.
+- It never deletes active analyses; dry-run reports candidates and freed bytes.
 - Raw sample download is disabled by default (`ARGUS_ALLOW_SAMPLE_DOWNLOAD=false`).
 
 ## Observability
 
+- API metrics listener: `metrics_bind_addr` (default `127.0.0.1:9090`); worker
+  metrics listener: `worker_metrics_bind_addr` (default `127.0.0.1:9091`).
+  Prometheus text includes queue depth, requests/errors/rate limits/submissions,
+  active VMs, phase timings, truncations, Frida drops, lease reconciliation and
+  orphan cleanup counters.
+- CLI: `argusctl doctor` checks config, data dir, PostgreSQL, blob store, QEMU,
+  `/dev/kvm` and the configured golden image.
 - Structured JSON logs with `analysis_id`, `worker_id`, `phase`, `attempt`.
 - Metrics: queue depth, phase duration, active VMs, collection truncation, failures
   by code, expired leases, orphan cleanup, disk usage, Frida dropped messages.
@@ -94,6 +128,17 @@ cargo test --workspace --all-targets
   `frida_trace`, `frida_summary`, `network`, `pcap`, `audit_log`, `events`,
   `process_tree`, and `report`.
 
+## Deployment and SBOM
+
+- systemd: install binaries under `/usr/local/bin`, config under `/etc/argus`,
+  web assets under `/usr/share/argus/web`, data under `/var/lib/argus`.
+  `argus-worker` needs `SupplementaryGroups=kvm` and `/dev/kvm`; API can use
+  `MemoryDenyWriteExecute=true`.
+- Containers: build `deploy/docker/argus-api.Dockerfile` and
+  `argus-worker.Dockerfile`; production Compose in `deploy/compose.prod.yaml`.
+- SBOM: `scripts/sbom.sh` uses `cargo-cyclonedx` and writes one
+  `target/sbom/<crate>.cdx.json` per workspace crate; CI uploads the directory.
+
 ## Backup and recovery
 
 - PostgreSQL: regular logical/physical backups plus WAL archiving for production.
@@ -105,7 +150,7 @@ cargo test --workspace --all-targets
 
 ## Troubleshooting checklist
 
-1. Check `/readyz` and `argusctl doctor` (when implemented).
+1. Check `/readyz` and `argusctl doctor`.
 2. Inspect analysis status/error code and phase timestamps.
 3. Verify QEMU process, overlay, per-run network, and tcpdump have been cleaned up.
 4. Check PostgreSQL lease expiry and worker heartbeats.

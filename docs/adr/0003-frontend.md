@@ -1,6 +1,6 @@
 # ADR-0003: Frontend toolchain
 
-- Status: Proposed
+- Status: Accepted (2026-12-25)
 - Date: 2026-12-24
 
 ## Context
@@ -11,10 +11,14 @@ The project goal is a Rust-first host software stack.
 
 ## Decision
 
-Default to a Rust/WASM frontend (Leptos or Dioxus, final choice in a follow-up
-ADR) built with Cargo and served as static assets by `argus-api` with a strict CSP.
-TypeScript is allowed only if a new ADR justifies it for a specific component;
-there will be no Node backend in production.
+Use **Leptos 0.8 CSR** for the first release web UI (`web/`), compiled to
+`wasm32-unknown-unknown` with Cargo and `wasm-bindgen`, and served as static
+assets by `argus-api` at `/ui/` with a strict CSP (`script-src 'self'
+'wasm-unsafe-eval'`, `frame-ancestors 'none'`, `object-src 'none'`). The UI
+stores the API key in browser `localStorage` and uses same-origin `/api/v1`
+fetch calls with `Authorization: Bearer`. Leptos escapes all rendered values;
+no `innerHTML` is used. TypeScript is not introduced; there is no Node backend
+in production.
 
 ## Consequences
 

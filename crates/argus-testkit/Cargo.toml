@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-argus-domain = { version = "0.1.0", path = "../argus-domain" }
-argus-orchestrator = { version = "0.1.0", path = "../argus-orchestrator" }
+argus-domain = { version = "0.2.0", path = "../argus-domain" }
+argus-orchestrator = { version = "0.2.0", path = "../argus-orchestrator" }
 async-trait.workspace = true
 hex.workspace = true
 sha2.workspace = true

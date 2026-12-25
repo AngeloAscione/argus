@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ARGUS</title>
+<style>
+:root { color-scheme: light dark; font-family: system-ui, sans-serif; }
+body { margin: 0; background: #101418; color: #e6edf3; }
+header.topbar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; padding: .8rem 1.2rem; background: #161b22; border-bottom: 1px solid #30363d; }
+header h1 { margin: 0; font-size: 1.25rem; letter-spacing: .08em; }
+.subtitle, .muted { color: #8b949e; font-size: .85rem; }
+nav, .auth, .actions { display: flex; gap: .5rem; align-items: center; }
+main { padding: 1.2rem; max-width: 1400px; margin: 0 auto; }
+button { background: #238636; color: white; border: 0; border-radius: 6px; padding: .45rem .8rem; cursor: pointer; }
+button:hover { filter: brightness(1.1); }
+input, select { background: #0d1117; color: #e6edf3; border: 1px solid #30363d; border-radius: 6px; padding: .4rem; }
+table { width: 100%; border-collapse: collapse; margin: .6rem 0 1rem; font-size: .85rem; }
+th, td { text-align: left; padding: .4rem .5rem; border-bottom: 1px solid #21262d; vertical-align: top; }
+th { color: #8b949e; font-weight: 600; }
+tr.clickable { cursor: pointer; }
+tr.clickable:hover { background: #1f2933; }
+.mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.small { font-size: .78rem; word-break: break-all; }
+.row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.banner { background: #3d2c0d; border: 1px solid #9e6a03; padding: .6rem .8rem; border-radius: 6px; }
+.cards { display: flex; gap: .8rem; flex-wrap: wrap; margin: 1rem 0; }
+.card { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: .7rem 1rem; min-width: 150px; }
+.card span { display: block; color: #8b949e; font-size: .75rem; }
+.card strong { font-size: .95rem; word-break: break-all; }
+.panel { background: #161b22; border: 1px solid #30363d; border-radius: 8px; padding: 1rem; margin: 1rem 0; }
+.form { display: flex; flex-direction: column; gap: .8rem; max-width: 480px; }
+.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 1rem; }
+h2, h3, h4 { margin: .2rem 0 .6rem; }
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>

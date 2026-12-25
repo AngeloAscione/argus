@@ -1,0 +1,69 @@
+name: argus-prod
+
+services:
+  postgres:
+    image: postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-argus}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD}
+      POSTGRES_DB: ${POSTGRES_DB:-argus}
+    volumes:
+      - argus_pg:/var/lib/postgresql/data
+      - ./docker/postgres/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    security_opt: ["no-new-privileges:true"]
+
+  api:
+    build:
+      context: ..
+      dockerfile: deploy/docker/argus-api.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-argus}
+      ARGUS_API_BIND_ADDR: 0.0.0.0:8080
+      ARGUS_WEB_DIR: /usr/share/argus/web
+      ARGUS_CONFIG: /etc/argus/argus.toml
+      ARGUS_AUTH_MODE: ${ARGUS_AUTH_MODE:-api_key}
+      ARGUS_RATE_LIMIT_PER_MINUTE: ${ARGUS_RATE_LIMIT_PER_MINUTE:-120}
+      ARGUS_DATA_DIR: /var/lib/argus
+    volumes:
+      - argus_data:/var/lib/argus
+      - ${ARGUS_CONFIG_DIR:-../config}:/etc/argus:ro
+    ports:
+      - "127.0.0.1:8080:8080"
+    read_only: true
+    tmpfs: ["/tmp"]
+    security_opt: ["no-new-privileges:true"]
+
+  worker:
+    build:
+      context: ..
+      dockerfile: deploy/docker/argus-worker.Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ARGUS_DATABASE_URL: postgres://${POSTGRES_USER:-argus}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-argus}
+      ARGUS_DATA_DIR: /var/lib/argus
+      ARGUS_WORKER_METRICS_BIND_ADDR: 127.0.0.1:9091
+      ARGUS_CONFIG: /etc/argus/argus.toml
+    volumes:
+      - argus_data:/var/lib/argus
+      - ${ARGUS_CONFIG_DIR:-../config}:/etc/argus:ro
+    devices:
+      - /dev/kvm:/dev/kvm
+    security_opt: ["no-new-privileges:true"]
+    # The worker needs KVM and QEMU; run on a dedicated Linux worker host.
+
+volumes:
+  argus_pg:
+  argus_data:

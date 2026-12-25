@@ -3,7 +3,7 @@
 > Contratto operativo per agenti di coding e sviluppatori.
 > Leggere questo file prima di qualsiasi modifica. In caso di conflitto tra questo documento e il codice legacy, vince questo documento.
 >
-> **Stato:** repository Rust `argus_rust/` con M0, M1 e base M2/M3 implementate (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease, hypervisor QEMU/KVM diretto con **GuestAdapter estensibile** (Linux Debian profilo primario, Windows profilo secondario), pipeline Golden Image in `guest/linux/` e `guest/windows/`. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
+> **Stato:** repository Rust `argus_rust/` con M0–M7 implementate (release candidate SemVer `0.2.0`): store PostgreSQL, object store, API prodotto scoped/audit/rate-limit/admin/metrics, worker QEMU/KVM con lease, hypervisor con **GuestAdapter estensibile** (Linux Debian profilo primario, Windows profilo secondario), pipeline Golden Image in `guest/linux/` e `guest/windows/`, analisi/STIX, UI Leptos/WASM, CLI `argusctl`, deployment systemd/container e SBOM. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
 
 ---
 
@@ -18,10 +18,10 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 ### 1.1 Stato del repository
 
 - Il nuovo progetto vive in `argus_rust/`, repository Git inizializzato sul branch `main`.
-- Workspace Cargo con dodici crate (`crates/argus-*`), versione unica `0.1.0`.
+- Workspace Cargo con crate `crates/argus-*` e UI separata `web/` (Leptos/WASM), versione unica `0.2.0`.
 - Toolchain fissata da `rust-toolchain.toml` (Rust `1.100.1`), `Cargo.lock` versionato, lints condivisi e policy `cargo-deny`.
-- Documentazione: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/guest-image.md`, `docs/operations.md`, `docs/versioning.md`, ADR `0001`–`0008`.
-- CI GitHub Actions per formato, Clippy, test e `cargo-deny`; Dependabot configurato.
+- Documentazione: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/guest-image.md`, `docs/operations.md`, `docs/versioning.md`, ADR `0001`–`0009`.
+- CI GitHub Actions per formato, Clippy, test, `cargo-deny`, check WASM e SBOM; Dependabot configurato.
 - M1 implementato: `Analysis`/`SampleRecord`/`ArtifactRecord` e porte repository/blob in `argus-domain`; migrazioni PostgreSQL, repository, coda con lease e riconciliazione in `argus-store`; object store content-addressed locale; API `axum` con upload streaming, API key, errori RFC 9457, paginazione a cursore e OpenAPI 3.1 in `/api/v1/openapi.json`; worker core con heartbeat/cancel/failure e `FakeJobHandler` in `argus-testkit`; test di integrazione API/worker/PostgreSQL.
 - PostgreSQL di sviluppo e test è dockerizzato in `compose.yaml` (immagine pinned by digest, healthcheck, volume, init script); `ARGUS_TEST_DATABASE_URL` è la via primaria per i test, con fallback dev opzionale `ARGUS_TEST_EMBEDDED=1`.
 - M2 implementato con **GuestAdapter estensibile** (ADR-0008): `QemuHypervisor` è OS-agnostico (overlay, QMP, QGA, rete `restrict=on`, `filter-dump`, cleanup, reconciler); `argus_hypervisor::guest::{GuestAdapter, GuestSession}` isola path/comandi/handshake/raccolta per OS; adattatori built-in `linux` e `windows`; registrazione per profilo da `qemu.profiles`; adapter esterni iniettabili con `QemuHypervisor::with_adapters`; `VmHandle` porta il profilo; API accetta campo multipart `profile` (default da config); test QMP/QGA mock, boot reale VM dummy su KVM e test E2E Linux golden image.
@@ -29,7 +29,8 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 - M3 Linux in `guest/linux/`: pipeline Debian 12 genericcloud con cloud-init, QGA, Frida server Linux, utente `argus`, launcher Rust, auditd, scripts bash, smoke test e manifest; profilo primario `linux-debian-minimal`; `build.sh`, `smoke-test.sh` e `linux_e2e` verificati su host KVM locale (immagine, manifest e guest marker restano fuori Git sotto `argus_build/linux/`).
 - M4: `argus-worker` include il binario eseguibile e `SandboxJobHandler` (QEMU/KVM, cleanup, cancellazione, riconciliazione lease/orfani); `argus-collectors` implementa il parser auditd bounded, `argus-analysis` normalizza eventi e process tree, `argus-report` produce report/manifest e l'API espone report/artefatti. E2E benigno API→worker→VM Linux verificato.
 - M5: `network_mode=simulated` usa `guestfwd` solo verso simulatori loopback HTTP/TLS (nessun NAT/Internet), QEMU `filter-dump` ha snaplen/cap con flag di troncamento, `argus-collectors::pcap` estrae flow/DNS/HTTP/TLS SNI, `argus-frida` (crate FFI) + `argus-collectors::frida` eseguono attach spawn-before-resume con trace dettagliata/summary bounded; l'API accetta `network_mode` (`isolated` default, `simulated`).
-- M6: `argus-analysis` correla i PID Linux in ProcessGuid sintetici, normalizza `frida_trace`, estrae IOC bounded e valuta regole TOML versionate (`crates/argus-analysis/rules/linux-default.toml`); `argus-report` genera finding con tecniche ATT&CK e bundle STIX 2.1 tipizzato validato contro gli schemi OASIS vendored; l'API espone `/events` e `/api-calls` paginati, `/network` e `/stix`; test golden/schema ed E2E Linux verificati. EVTX Windows e `web/` restano in M7.
+- M6: `argus-analysis` correla i PID Linux in ProcessGuid sintetici, normalizza `frida_trace`, estrae IOC bounded e valuta regole TOML versionate (`crates/argus-analysis/rules/linux-default.toml`); `argus-report` genera finding con tecniche ATT&CK e bundle STIX 2.1 tipizzato validato contro gli schemi OASIS vendored; l'API espone `/events` e `/api-calls` paginati, `/network` e `/stix`; test golden/schema ed E2E Linux verificati.
+- M7: auth `dev`/`api_key` con chiavi hashate, scope, exp/revoca, rate limit, `X-Request-Id`, audit; admin images; UI Leptos CSR in `web/` servita con CSP; `argusctl` completo; metriche Prometheus interne API/worker; retention cleanup `--dry-run`; systemd/container/SBOM/ADR-0009/threat model aggiornato; OIDC PKCE resta integrazione con provider esterno. EVTX Windows resta follow-up.
 - Il prototipo Python originale è stato spostato integralmente in `../legacy/` (fuori dal nuovo repo): `vm-manager/`, ISO, video, `results/`, `malware_samples/`, `binary_test/`, `prova.xml`, `evtxtract`, `test_qemu_agent/`, `win10-net.xml`, `venv/`.
 - La Golden Image Windows è ricostruibile dalla pipeline dichiarativa in `guest/windows/` solo con input operatore (Windows ISO, virtio-win, Sysmon, Frida, launcher) e resta profilo secondario; gli ISO/campioni restano fuori dal repository.
 - La Golden Image Linux è costruita e verificata dalla pipeline in `guest/linux/` con base Debian 12 genericcloud, cloud-init, QGA, Frida Linux, launcher statico e pause shim (`argus-pause.so`, costruttore LD_PRELOAD con handshake socketpair prima di `main`); build, smoke test (clone `restrict=on`) ed E2E sono passati su KVM locale; gli artefatti restano fuori dal repository.
@@ -147,6 +148,7 @@ Crate con responsabilità e dipendenze unidirezionali. `argus-domain` non dipend
 | `argus-orchestrator` | Workflow, macchina a stati, lease, timeout, cancel, cleanup, reconciliazione | domain + trait |
 | `argus-api` | HTTP `axum`, OpenAPI, auth, validazione, paginazione, SSE | orchestrator, store, report |
 | `argus-worker` | Binario worker: claim job ed esegue workflow | orchestrator + adapter concreti |
+| `argus-web` (`web/`) | UI Leptos 0.8 CSR WASM, build `scripts/build-web.sh`, + CSP | `argus-api` |
 | `argus-cli` (`argusctl`) | CLI operatore: submit, status, report, admin immagini, dottore sistema | store, api client |
 | `argus-testkit` | Fake hypervisor/collector, fixture builder, DB temporaneo | domain |
 

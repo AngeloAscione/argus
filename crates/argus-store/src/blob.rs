@@ -66,6 +66,28 @@ impl BlobStore for LocalBlobStore {
             .map_err(|error| StoreError::Backend(format!("blob task failed: {error}")))
     }
 
+    async fn delete(&self, sha256: &SampleSha256) -> Result<bool, StoreError> {
+        let path = Self::path_for_hash(&self.root, sha256.as_str());
+        tokio::task::spawn_blocking(move || match fs::remove_file(path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(error) => Err(StoreError::Backend(format!("cannot delete blob: {error}"))),
+        })
+        .await
+        .map_err(|error| StoreError::Backend(format!("blob task failed: {error}")))?
+    }
+
+    async fn size(&self, sha256: &SampleSha256) -> Result<Option<u64>, StoreError> {
+        let path = Self::path_for_hash(&self.root, sha256.as_str());
+        tokio::task::spawn_blocking(move || match fs::metadata(path) {
+            Ok(metadata) => Ok(Some(metadata.len())),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(StoreError::Backend(format!("cannot stat blob: {error}"))),
+        })
+        .await
+        .map_err(|error| StoreError::Backend(format!("blob task failed: {error}")))?
+    }
+
     async fn ping(&self) -> Result<(), StoreError> {
         let root = self.root.clone();
         tokio::task::spawn_blocking(move || {

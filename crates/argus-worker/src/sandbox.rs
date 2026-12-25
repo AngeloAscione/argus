@@ -4,6 +4,7 @@
 //! execute, collect, analyze, report). The worker core owns claiming, leases,
 //! heartbeats, reconciliation, and terminal error persistence.
 
+use crate::metrics;
 use argus_analysis::{AnalysisOutput, ArtifactInput, analyze_artifacts};
 use argus_collectors::audit::DEFAULT_MAX_AUDIT_BYTES;
 use argus_collectors::frida::{FridaAttachRequest, FridaCollector};
@@ -142,6 +143,7 @@ impl SandboxJobHandler {
             )
             .await?;
         *vm_slot = Some(vm.clone());
+        metrics::vm_started();
 
         if let Some(outcome) = self.check_cancel(ctx, phase).await? {
             return Ok(outcome);
@@ -308,6 +310,12 @@ impl SandboxJobHandler {
                 OrchestratorError::Handler("running: frida finalize failed".into())
             })?;
             let summary_path = vm.run_dir.join("frida-summary.json");
+            let dropped = summary
+                .dropped_records
+                .saturating_add(summary.host_dropped_records);
+            if dropped > 0 {
+                metrics::frida_drops(dropped);
+            }
             let summary_bytes = serde_json::to_vec(&summary).map_err(|error| {
                 error!(error = %error, "cannot serialize frida summary");
                 OrchestratorError::Handler("running: cannot encode frida summary".into())
@@ -377,6 +385,7 @@ impl SandboxJobHandler {
             )));
         }
         *vm_slot = None;
+        metrics::vm_stopped();
 
         self.transition(ctx, &mut phase, AnalysisStatus::Reporting)
             .await?;
@@ -392,6 +401,7 @@ impl SandboxJobHandler {
         vm_slot: &mut Option<VmHandle>,
     ) -> Option<&'static str> {
         let vm = vm_slot.take()?;
+        metrics::vm_stopped();
         match self.hypervisor.cleanup(&vm).await {
             Ok(()) => None,
             Err(error) => {
@@ -471,7 +481,10 @@ impl SandboxJobHandler {
     where
         F: Future<Output = Result<T, HypervisorError>>,
     {
-        self.hypervisor_result(ctx, phase, operation, future.await)
+        let started = std::time::Instant::now();
+        let result = future.await;
+        metrics::observe_phase(operation, started.elapsed().as_secs_f64());
+        self.hypervisor_result(ctx, phase, operation, result)
     }
 
     fn hypervisor_result<T>(
@@ -716,6 +729,9 @@ impl SandboxJobHandler {
             .await?;
         report_artifacts.push(stix_artifact);
 
+        if output.truncated {
+            metrics::truncation();
+        }
         let report = build_report(build_input(report_artifacts.clone()));
         report
             .validate()
@@ -798,6 +814,9 @@ impl JobHandler for SandboxJobHandler {
     async fn execute(&self, ctx: &JobContext) -> Result<JobOutcome, OrchestratorError> {
         let mut vm_slot = None;
         let result = self.execute_phases(ctx, &mut vm_slot).await;
+        if result.is_err() {
+            metrics::job_error();
+        }
         let cleanup_error = self.execute_cleanup(ctx, &mut vm_slot).await;
 
         match (result, cleanup_error) {

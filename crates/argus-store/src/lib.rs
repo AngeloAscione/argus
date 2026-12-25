@@ -5,9 +5,11 @@
 
 mod blob;
 mod postgres;
+mod retention;
 
 pub use blob::LocalBlobStore;
 pub use postgres::PostgresStore;
+pub use retention::{PROTECTED_ARTIFACT_KINDS, RetentionPolicy, RetentionRunReport, run_retention};
 
 #[cfg(test)]
 mod tests {

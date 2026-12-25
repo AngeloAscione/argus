@@ -10,6 +10,10 @@ analysis_duration_seconds = 120
 max_concurrent_vms = 1
 database_url = "postgres://argus:argus@127.0.0.1:5432/argus"
 api_bind_addr = "127.0.0.1:8080"
+metrics_bind_addr = "127.0.0.1:9090"
+worker_metrics_bind_addr = "127.0.0.1:9091"
+web_dir = "web/dist"
+allow_sample_download = false
 worker_lease_seconds = 60
 worker_heartbeat_seconds = 15
 worker_poll_interval_ms = 250
@@ -17,6 +21,16 @@ boot_timeout_seconds = 120
 collect_timeout_seconds = 120
 # Default profile for API submissions that do not specify one.
 default_profile = "linux-debian-minimal"
+
+[auth]
+# dev: single ARGUS_API_KEY, loopback api_bind_addr only (development).
+# api_key: hashed keys in PostgreSQL with scopes submit/read/admin.
+mode = "dev"
+rate_limit_per_minute = 120
+
+[retention]
+artifact_days = 30
+analysis_days = 90
 
 [frida]
 enabled = true

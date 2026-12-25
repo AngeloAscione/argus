@@ -1,0 +1,31 @@
+[Unit]
+Description=ARGUS HTTP API and web UI
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+EnvironmentFile=/etc/argus/argus.env
+Environment=ARGUS_CONFIG=/etc/argus/argus.toml
+ExecStart=/usr/local/bin/argus-api
+WorkingDirectory=/var/lib/argus
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/argus
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=true
+LockPersonality=true
+MemoryDenyWriteExecute=true
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,11 @@ use argus_domain::{AnalysisRepository, BlobStore};
 use argus_frida::FridaClient;
 use argus_hypervisor::QemuHypervisor;
 use argus_store::{LocalBlobStore, PostgresStore};
-use argus_worker::{SandboxJobHandler, SandboxSettings, Worker, WorkerSettings};
+use argus_worker::{SandboxJobHandler, SandboxSettings, Worker, WorkerSettings, metrics};
+use axum::Router;
+use axum::extract::State;
+use axum::response::IntoResponse;
+use axum::routing::get;
 use std::error::Error;
 use std::sync::Arc;
 use std::time::Duration;
@@ -44,6 +48,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
 
     let cleaned = hypervisor.reconcile_orphans().await?;
     if cleaned > 0 {
+        metrics::orphans_cleaned(cleaned);
         info!(cleaned, "reconciled orphan QEMU runs at startup");
     }
 
@@ -83,6 +88,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
         },
     );
     let initial_reconcile = worker.reconcile_expired(OffsetDateTime::now_utc()).await?;
+    metrics::lease_reconciled(initial_reconcile.requeued, initial_reconcile.failed);
     info!(
         worker_id = %worker_id,
         requeued = initial_reconcile.requeued,
@@ -111,6 +117,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
                 _ = ticker.tick() => {
                     match reaper_worker.reconcile_expired(OffsetDateTime::now_utc()).await {
                         Ok(report) if report.requeued > 0 || report.failed > 0 => {
+                            metrics::lease_reconciled(report.requeued, report.failed);
                             info!(
                                 requeued = report.requeued,
                                 failed = report.failed,
@@ -130,6 +137,23 @@ async fn main() -> Result<(), Box<dyn Error>> {
         }
     });
 
+    let metrics_task = if config.worker_metrics_bind_addr.is_empty() {
+        None
+    } else {
+        let addr: std::net::SocketAddr = config.worker_metrics_bind_addr.parse()?;
+        let listener = tokio::net::TcpListener::bind(addr).await?;
+        let repo = repository.clone();
+        let app = Router::new()
+            .route("/metrics", get(worker_metrics_endpoint))
+            .with_state(repo);
+        info!(%addr, "argus-worker metrics listening");
+        Some(tokio::spawn(async move {
+            if let Err(error) = axum::serve(listener, app).await {
+                tracing::error!(%error, "worker metrics listener stopped");
+            }
+        }))
+    };
+
     info!(
         worker_id = %worker_id,
         profiles = ?config.qemu.profiles.keys().collect::<Vec<_>>(),
@@ -138,6 +162,9 @@ async fn main() -> Result<(), Box<dyn Error>> {
     );
     worker.run_until(shutdown_rx).await?;
     let _ = reaper.await;
+    if let Some(task) = metrics_task {
+        task.abort();
+    }
     let _ = shutdown_tx.send(true);
     info!(worker_id = %worker_id, "argus-worker stopped");
     Ok(())
@@ -164,4 +191,14 @@ async fn wait_for_shutdown_signal() -> std::io::Result<()> {
     {
         tokio::signal::ctrl_c().await
     }
+}
+
+async fn worker_metrics_endpoint(
+    State(repository): State<Arc<PostgresStore>>,
+) -> impl IntoResponse {
+    let queue_depth = repository.queue_depth().await.unwrap_or(0);
+    (
+        [("content-type", "text/plain; version=0.0.4")],
+        metrics::render(queue_depth),
+    )
 }

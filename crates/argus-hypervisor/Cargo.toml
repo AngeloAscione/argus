@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-argus-config = { version = "0.1.0", path = "../argus-config" }
-argus-domain = { version = "0.1.0", path = "../argus-domain" }
+argus-config = { version = "0.2.0", path = "../argus-config" }
+argus-domain = { version = "0.2.0", path = "../argus-domain" }
 async-trait.workspace = true
 base64.workspace = true
 serde.workspace = true

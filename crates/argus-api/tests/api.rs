@@ -1,6 +1,9 @@
-use argus_api::{AnalysisResponse, ApiState, router};
+use argus_api::{AnalysisResponse, ApiState, metrics_router, router};
 use argus_config::{DEFAULT_PROFILE_LINUX, DEFAULT_PROFILE_WINDOWS};
-use argus_domain::{AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore};
+use argus_domain::{
+    AnalysisRepository, AnalysisStatus, ApiKeyRecord, ArtifactRecord, AuthScope, BlobStore,
+    hash_api_key,
+};
 use argus_testkit::{MemoryBlobStore, MemoryRepository};
 use axum::Router;
 use axum::body::Body;
@@ -45,6 +48,49 @@ fn test_app(max_sample_bytes: u64) -> TestApp {
         blobs,
         _dir: dir,
     }
+}
+
+fn test_app_with<F>(max_sample_bytes: u64, configure: F) -> TestApp
+where
+    F: FnOnce(ApiState) -> ApiState,
+{
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Arc::new(MemoryRepository::new());
+    let blobs = Arc::new(MemoryBlobStore::new());
+    let state = ApiState::new(
+        repo.clone(),
+        blobs.clone(),
+        API_KEY,
+        max_sample_bytes,
+        dir.path().join("uploads"),
+        DEFAULT_PROFILE_LINUX,
+        [
+            DEFAULT_PROFILE_LINUX.to_string(),
+            DEFAULT_PROFILE_WINDOWS.to_string(),
+        ],
+    );
+    TestApp {
+        app: router(configure(state)),
+        repo,
+        blobs,
+        _dir: dir,
+    }
+}
+
+async fn insert_key(repo: &MemoryRepository, raw: &str, scopes: &[AuthScope]) {
+    let now = OffsetDateTime::now_utc();
+    repo.insert_api_key(&ApiKeyRecord {
+        id: format!("key-{}", &raw[..raw.len().min(8)]),
+        name: "test".into(),
+        key_prefix: raw[..raw.len().min(12)].into(),
+        key_hash: hash_api_key(raw),
+        scopes: scopes.iter().map(|scope| scope.to_string()).collect(),
+        created_at: now,
+        expires_at: None,
+        revoked_at: None,
+    })
+    .await
+    .expect("insert key");
 }
 
 fn get_request(uri: &str, key: Option<&str>) -> Request<Body> {
@@ -579,4 +625,269 @@ async fn events_are_paginated_and_network_stix_endpoints_serve_artifacts() {
         Some("application/stix+json;version=2.1")
     );
     assert_eq!(bytes.as_slice(), stix_bytes.as_slice());
+}
+
+#[tokio::test]
+async fn database_auth_enforces_scopes_and_records_audit() {
+    let app = test_app_with(1024, ApiState::with_database_auth);
+    insert_key(&app.repo, "read-only-key-123456", &[AuthScope::Read]).await;
+    insert_key(&app.repo, "admin-key-123456789", &[AuthScope::Admin]).await;
+
+    let (status, headers, bytes) = send(&app.app, get_request("/api/v1/analyses", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "missing_api_key");
+    assert!(headers.get("x-request-id").is_some());
+
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/analyses")
+        .header(AUTHORIZATION, "Bearer read-only-key-123456")
+        .header("x-request-id", "req-read-submit")
+        .header(CONTENT_TYPE, "multipart/form-data; boundary=x")
+        .body(Body::empty())
+        .expect("request");
+    let (status, headers, bytes) = send(&app.app, request).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        headers.get("x-request-id").and_then(|v| v.to_str().ok()),
+        Some("req-read-submit")
+    );
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "insufficient_scope");
+
+    // Add submit+read key and upload with that key.
+    insert_key(
+        &app.repo,
+        "submit-read-key-12345",
+        &[AuthScope::Submit, AuthScope::Read],
+    )
+    .await;
+    let boundary = "argus-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"s.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(b"sample");
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/analyses")
+        .header(AUTHORIZATION, "Bearer submit-read-key-12345")
+        .header(
+            CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("request");
+    let (status, _, bytes) = send(&app.app, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+    let audit = app.repo.audit_logs();
+    assert!(audit.iter().any(|entry| {
+        entry.action == "submit"
+            && entry.resource.as_deref() == Some(&format!("analysis:{}", created.id))
+            && entry.actor.is_some()
+    }));
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request(
+            &format!("/api/v1/analyses/{}", created.id),
+            Some("submit-read-key-12345"),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(parse_json::<AnalysisResponse>(&bytes).id == created.id);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request("/api/v1/admin/images", Some("submit-read-key-12345")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        parse_json::<serde_json::Value>(&bytes)["code"],
+        "insufficient_scope"
+    );
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request("/api/v1/admin/images", Some("admin-key-123456789")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        parse_json::<serde_json::Value>(&bytes)["items"],
+        serde_json::json!([])
+    );
+
+    let body = serde_json::json!({
+        "profile": DEFAULT_PROFILE_LINUX,
+        "image_id": "image-m7",
+        "sha256": "a".repeat(64),
+    });
+    let request = Request::builder()
+        .method("POST")
+        .uri("/api/v1/admin/images")
+        .header(AUTHORIZATION, "Bearer admin-key-123456789")
+        .header(CONTENT_TYPE, "application/json")
+        .body(Body::from(body.to_string()))
+        .expect("request");
+    let (status, _, bytes) = send(&app.app, request).await;
+    assert_eq!(status, StatusCode::OK);
+    let image: serde_json::Value = parse_json(&bytes);
+    assert_eq!(image["image_id"], "image-m7");
+}
+
+#[tokio::test]
+async fn rate_limit_and_sample_download_guard_and_metrics_work() {
+    let app = test_app_with(1024, |state| {
+        state
+            .with_database_auth()
+            .with_rate_limit(1)
+            .with_sample_download(false)
+    });
+    insert_key(&app.repo, "limited-key-1234567", &[AuthScope::Read]).await;
+
+    let (status, _, _) = send(
+        &app.app,
+        get_request("/api/v1/analyses", Some("limited-key-1234567")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, bytes) = send(
+        &app.app,
+        get_request("/api/v1/analyses", Some("limited-key-1234567")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(
+        headers.get("retry-after").and_then(|v| v.to_str().ok()),
+        Some("60")
+    );
+    assert_eq!(
+        parse_json::<serde_json::Value>(&bytes)["code"],
+        "rate_limited"
+    );
+
+    // Sample artifact download is blocked even for a valid read caller.
+    let app = test_app_with(1024, |state| state.with_sample_download(false));
+    let (status, _, bytes) = send(&app.app, multipart_request("sample.bin", b"sample")).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+    let sample_path = app._dir.path().join("sample-artifact.bin");
+    std::fs::write(&sample_path, b"sample").expect("write sample");
+    let stored = app
+        .blobs
+        .put_file(&sample_path)
+        .await
+        .expect("store sample");
+    app.repo
+        .insert_artifact(&ArtifactRecord {
+            analysis_id: created.id,
+            kind: "sample".into(),
+            sha256: stored.sha256,
+            size_bytes: stored.size_bytes,
+            content_type: Some("application/octet-stream".into()),
+            truncated: false,
+            created_at: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("insert sample artifact");
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request(
+            &format!("/api/v1/analyses/{}/artifacts/sample", created.id),
+            Some(API_KEY),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(
+        parse_json::<serde_json::Value>(&bytes)["code"],
+        "sample_download_disabled"
+    );
+
+    let metrics_state = test_app(1024);
+    let _ = metrics_state;
+    let state = test_app_with(1024, |state| state);
+    let metrics_app = metrics_router(ApiState::new(
+        state.repo.clone(),
+        state.blobs.clone(),
+        API_KEY,
+        1024,
+        state._dir.path().join("uploads"),
+        DEFAULT_PROFILE_LINUX,
+        [DEFAULT_PROFILE_LINUX.to_string()],
+    ));
+    let (status, headers, bytes) = send(&metrics_app, get_request("/metrics", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/plain; version=0.0.4")
+    );
+    let text = String::from_utf8_lossy(&bytes);
+    assert!(text.contains("argus_queue_depth"));
+    assert!(text.contains("argus_requests_total"));
+}
+
+#[tokio::test]
+async fn web_ui_assets_are_served_with_csp_and_path_traversal_is_rejected() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("pkg")).expect("pkg dir");
+    std::fs::write(
+        dir.path().join("index.html"),
+        "<!doctype html><title>ARGUS</title>",
+    )
+    .expect("index");
+    std::fs::write(
+        dir.path().join("pkg/argus_web.js"),
+        "export default function init() {}",
+    )
+    .expect("js");
+    let repo = Arc::new(MemoryRepository::new());
+    let blobs = Arc::new(MemoryBlobStore::new());
+    let state = ApiState::new(
+        repo,
+        blobs,
+        API_KEY,
+        1024,
+        dir.path().join("uploads"),
+        DEFAULT_PROFILE_LINUX,
+        [DEFAULT_PROFILE_LINUX.to_string()],
+    )
+    .with_web_dir(dir.path());
+    let app = router(state);
+
+    let (status, headers, bytes) = send(&app, get_request("/ui/", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/html; charset=utf-8")
+    );
+    let csp = headers
+        .get("content-security-policy")
+        .and_then(|v| v.to_str().ok())
+        .expect("csp");
+    assert!(csp.contains("default-src 'self'"));
+    assert!(csp.contains("frame-ancestors 'none'"));
+    assert_eq!(bytes, b"<!doctype html><title>ARGUS</title>");
+
+    let (status, headers, _) = send(&app, get_request("/ui/pkg/argus_web.js", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers.get(CONTENT_TYPE).and_then(|v| v.to_str().ok()),
+        Some("text/javascript; charset=utf-8")
+    );
+
+    let (status, _, _) = send(&app, get_request("/ui/../Cargo.toml", None)).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, headers, _) = send(&app, get_request("/", None)).await;
+    assert!(status.is_redirection());
+    assert_eq!(
+        headers.get(LOCATION).and_then(|v| v.to_str().ok()),
+        Some("/ui/")
+    );
 }

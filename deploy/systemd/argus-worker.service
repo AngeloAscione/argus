@@ -1,0 +1,38 @@
+[Unit]
+Description=ARGUS QEMU/KVM analysis worker
+After=network-online.target postgresql.service
+Wants=network-online.target
+RequiresMountsFor=/var/lib/argus
+
+[Service]
+Type=simple
+User=argus
+Group=argus
+SupplementaryGroups=kvm
+EnvironmentFile=/etc/argus/argus.env
+Environment=ARGUS_CONFIG=/etc/argus/argus.toml
+Environment=ARGUS_WORKER_ID=%H
+ExecStart=/usr/local/bin/argus-worker
+WorkingDirectory=/var/lib/argus
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+TimeoutStopSec=180
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=/var/lib/argus
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+DeviceAllow=/dev/kvm rw
+DeviceAllow=/dev/net/tun rw
+LockPersonality=true
+LimitNOFILE=65536
+# QEMU requires executable memory mappings; do not enable MemoryDenyWriteExecute.
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

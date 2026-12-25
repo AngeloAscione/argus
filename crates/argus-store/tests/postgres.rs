@@ -1,6 +1,6 @@
 use argus_domain::{
-    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ArtifactRecord, SampleRecord,
-    SampleSha256,
+    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ApiKeyRecord, ArtifactRecord,
+    AuditLogRecord, ImageRecord, SampleRecord, SampleSha256,
 };
 use argus_store::PostgresStore;
 use postgresql_embedded::PostgreSQL;
@@ -382,5 +382,194 @@ async fn postgres_repository_queue_and_reconcile_roundtrip() {
         .expect("list artifacts");
     assert_eq!(artifacts, vec![artifact]);
 
+    database.stop().await;
+}
+
+#[tokio::test]
+async fn postgres_m7_keys_images_audit_queue_and_retention_roundtrip() {
+    let Some(database) = TestDatabase::start().await else {
+        return;
+    };
+    database.reset().await;
+    let store = PostgresStore::connect(database.url())
+        .await
+        .expect("connect");
+    let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("timestamp");
+
+    let queued_sample = sample('a', now);
+    let queued = analysis(
+        queued_sample.sha256.clone(),
+        AnalysisStatus::Queued,
+        now,
+        None,
+    );
+    store
+        .create_analysis(&queued_sample, &queued)
+        .await
+        .expect("create queued");
+    assert_eq!(store.queue_depth().await.expect("queue depth"), 1);
+
+    let key = ApiKeyRecord {
+        id: "key-1".into(),
+        name: "automation".into(),
+        key_prefix: "argus_abcdef".into(),
+        key_hash: "d".repeat(64),
+        scopes: vec!["submit".into(), "read".into()],
+        created_at: now,
+        expires_at: Some(now + Duration::days(30)),
+        revoked_at: None,
+    };
+    store.insert_api_key(&key).await.expect("insert key");
+    let found = store
+        .get_api_key_by_hash(&"d".repeat(64))
+        .await
+        .expect("get key")
+        .expect("key exists");
+    assert_eq!(found.id, "key-1");
+    assert_eq!(store.list_api_keys().await.expect("list keys").len(), 1);
+    assert!(store.revoke_api_key("key-1", now).await.expect("revoke"));
+    assert!(
+        !store
+            .revoke_api_key("key-1", now)
+            .await
+            .expect("revoke again")
+    );
+    let revoked = store
+        .get_api_key_by_hash(&"d".repeat(64))
+        .await
+        .expect("get revoked")
+        .expect("exists");
+    assert!(revoked.revoked_at.is_some());
+
+    let image = ImageRecord {
+        profile: "linux-debian-minimal".into(),
+        image_id: "img-1".into(),
+        sha256: sha('e'),
+        created_at: now,
+    };
+    store.insert_image(&image).await.expect("image");
+    assert_eq!(store.list_images().await.expect("images"), vec![image]);
+
+    store
+        .insert_audit_log(&AuditLogRecord {
+            actor: Some("key-1".into()),
+            action: "submit".into(),
+            resource: Some(format!("analysis:{}", queued.id)),
+            request_id: Some("req-1".into()),
+            created_at: now,
+        })
+        .await
+        .expect("audit");
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM audit_log")
+        .fetch_one(store.pool())
+        .await
+        .expect("audit count");
+    assert_eq!(audit_count, 1);
+
+    let old = now - Duration::days(60);
+    let old_sample = sample('b', old);
+    let mut old_analysis = analysis(
+        old_sample.sha256.clone(),
+        AnalysisStatus::Completed,
+        old,
+        None,
+    );
+    old_analysis.finished_at = Some(old);
+    store
+        .create_analysis(&old_sample, &old_analysis)
+        .await
+        .expect("create old");
+    for (kind, ch) in [("pcap", 'c'), ("report", 'd'), ("stix", 'f')] {
+        store
+            .insert_artifact(&ArtifactRecord {
+                analysis_id: old_analysis.id,
+                kind: kind.into(),
+                sha256: sha(ch),
+                size_bytes: 4,
+                content_type: None,
+                truncated: false,
+                created_at: old,
+            })
+            .await
+            .expect("insert old artifact");
+    }
+
+    let protected = vec!["report".to_string(), "stix".to_string()];
+    let preview = store
+        .retention_cleanup(
+            now - Duration::days(30),
+            now - Duration::days(90),
+            &protected,
+            50,
+            true,
+        )
+        .await
+        .expect("preview");
+    assert_eq!(preview.artifacts_deleted, 1);
+    assert_eq!(preview.analyses_deleted, 0);
+    assert!(preview.blob_candidates.contains(&sha('c')));
+    assert_eq!(
+        store
+            .list_artifacts(old_analysis.id)
+            .await
+            .expect("list")
+            .len(),
+        3
+    );
+
+    let applied = store
+        .retention_cleanup(
+            now - Duration::days(30),
+            now - Duration::days(90),
+            &protected,
+            50,
+            false,
+        )
+        .await
+        .expect("apply");
+    assert_eq!(applied.artifacts_deleted, 1);
+    assert_eq!(applied.blob_candidates, vec![sha('c')]);
+    assert!(
+        store
+            .list_artifacts(old_analysis.id)
+            .await
+            .expect("list")
+            .iter()
+            .all(|artifact| artifact.kind != "pcap")
+    );
+    assert!(!store.is_blob_referenced(&sha('c')).await.expect("ref"));
+    assert!(
+        store
+            .is_blob_referenced(&sha('d'))
+            .await
+            .expect("report ref")
+    );
+
+    let pruned = store
+        .retention_cleanup(
+            now - Duration::days(1),
+            now - Duration::days(1),
+            &protected,
+            50,
+            false,
+        )
+        .await
+        .expect("analyze retention");
+    assert_eq!(pruned.analyses_deleted, 1);
+    assert_eq!(pruned.samples_deleted, 1);
+    assert!(
+        store
+            .get_analysis(old_analysis.id)
+            .await
+            .expect("get")
+            .is_none()
+    );
+    assert!(
+        store
+            .get_analysis(queued.id)
+            .await
+            .expect("queued")
+            .is_some()
+    );
     database.stop().await;
 }

@@ -104,7 +104,7 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 
 [[package]]
 name = "argus-analysis"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-collectors",
  "argus-domain",
@@ -116,7 +116,7 @@ dependencies = [
 
 [[package]]
 name = "argus-api"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-config",
  "argus-domain",
@@ -142,14 +142,23 @@ dependencies = [
 
 [[package]]
 name = "argus-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
+ "argus-config",
+ "argus-domain",
+ "argus-store",
  "clap",
+ "reqwest 0.13.5",
+ "serde",
+ "serde_json",
+ "time",
+ "tokio",
+ "uuid",
 ]
 
 [[package]]
 name = "argus-collectors"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
  "serde",
@@ -161,7 +170,7 @@ dependencies = [
 
 [[package]]
 name = "argus-config"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "serde",
  "thiserror",
@@ -170,11 +179,13 @@ dependencies = [
 
 [[package]]
 name = "argus-domain"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "async-trait",
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror",
  "time",
  "uuid",
@@ -182,7 +193,7 @@ dependencies = [
 
 [[package]]
 name = "argus-frida"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-collectors",
  "async-trait",
@@ -195,7 +206,7 @@ dependencies = [
 
 [[package]]
 name = "argus-hypervisor"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-config",
  "argus-domain",
@@ -213,7 +224,7 @@ dependencies = [
 
 [[package]]
 name = "argus-orchestrator"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-domain",
  "async-trait",
@@ -223,7 +234,7 @@ dependencies = [
 
 [[package]]
 name = "argus-report"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-analysis",
  "argus-domain",
@@ -238,12 +249,14 @@ dependencies = [
 
 [[package]]
 name = "argus-store"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-domain",
+ "argus-testkit",
  "async-trait",
  "hex",
  "postgresql_embedded",
+ "serde",
  "sha2 0.10.9",
  "sqlx",
  "tempfile",
@@ -256,7 +269,7 @@ dependencies = [
 
 [[package]]
 name = "argus-testkit"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-domain",
  "argus-orchestrator",
@@ -269,7 +282,7 @@ dependencies = [
 
 [[package]]
 name = "argus-worker"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "argus-analysis",
  "argus-api",
@@ -329,6 +342,28 @@ name = "autocfg"
 version = "1.5.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.20.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2dbbdc8722ddc7f6da71858a981715a41419aec33c97fee383567cece1b67ba8"
+dependencies = [
+ "aws-lc-sys",
+ "zeroize",
+]
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "82ec955e13eec806cd038e664fd67b891ed5df90d973b525ce6b61464f0e2563"
+dependencies = [
+ "cc",
+ "cmake",
+ "dunce",
+ "pkg-config",
+]
 
 [[package]]
 name = "axum"
@@ -494,6 +529,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7739e4728d64ba8d226aaa7b43327ae0f9c96845bd55e846e2611132900b3be4"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex 2.0.1",
 ]
 
@@ -579,6 +616,15 @@ name = "clap_lex"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cmake"
+version = "0.1.58"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0f78a02292a74a88ac736019ab962ece0bc380e3f977bf72e376c5d78ff0678"
+dependencies = [
+ "cc",
+]
 
 [[package]]
 name = "cmov"
@@ -758,6 +804,12 @@ name = "dotenvy"
 version = "0.15.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aaf95b3e5c8f23aa320147307562d361db0ae0d51242340f558153b4eb2439b"
+
+[[package]]
+name = "dunce"
+version = "1.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "92773504d58c093f6de2459af4af33faa518c13451eb8f2b5698ed3d36e7c813"
 
 [[package]]
 name = "either"
@@ -1466,6 +1518,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "jobserver"
+version = "0.1.36"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1cd2b3c7d559deea925c21c9ec750b70fccb124d77d9d66bdaad54796a61be2"
+dependencies = [
+ "getrandom 0.4.4",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.108"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1667,6 +1729,16 @@ name = "mime"
 version = "0.3.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d5848f5a9e8117cf94f2f90faac24a87ff81600ff8628c1e3deaab572e76bfa1"
+
+[[package]]
+name = "mime_guess"
+version = "2.0.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f7c44f8e672c00fe5308fa235f821cb4198414e1c77935c1ab6948d3fd78550e"
+dependencies = [
+ "mime",
+ "unicase",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -1976,6 +2048,7 @@ version = "0.11.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0e750cca55fe4f0439a15d0bb529da9651e79993e8e72c61a899a36d462befbe"
 dependencies = [
+ "aws-lc-rs",
  "bytes",
  "getrandom 0.4.4",
  "lru-slab",
@@ -2186,8 +2259,10 @@ dependencies = [
  "hyper-util",
  "js-sys",
  "log",
+ "mime_guess",
  "percent-encoding",
  "pin-project-lite",
+ "quinn",
  "rustls",
  "rustls-pki-types",
  "rustls-platform-verifier",
@@ -2317,6 +2392,7 @@ version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
+ "aws-lc-rs",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -2380,6 +2456,7 @@ version = "0.103.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3a0760a887c14823fca5a1c970b01d47c328c696c0c64829d1df50e8f853fd5"
 dependencies = [
+ "aws-lc-rs",
  "ring",
  "rustls-pki-types",
  "untrusted",
@@ -3231,6 +3308,12 @@ name = "typenum"
 version = "1.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
+
+[[package]]
+name = "unicase"
+version = "2.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "357cc3acc6a036009fd6c973ed009037c732d60d0b4f6c673e9041497482a28f"
 
 [[package]]
 name = "unicode-bidi"

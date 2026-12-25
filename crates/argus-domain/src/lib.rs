@@ -8,6 +8,7 @@ mod analysis;
 mod error;
 mod hypervisor;
 mod id;
+mod m7;
 mod ports;
 mod status;
 
@@ -18,6 +19,10 @@ pub use hypervisor::{
     VmHandle,
 };
 pub use id::{AnalysisId, SampleSha256};
+pub use m7::{
+    ApiKeyRecord, AuditLogRecord, AuthScope, ImageRecord, RetentionDbReport, generate_api_key,
+    hash_api_key,
+};
 pub use ports::{AnalysisRepository, BlobStore, StoredBlob};
 pub use status::AnalysisStatus;
 

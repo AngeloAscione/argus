@@ -2,8 +2,8 @@
 
 **Dynamic Malware Behavior Analysis Sandbox** — riscrittura Rust del progetto di tesi.
 
-[![Status](https://img.shields.io/badge/status-pre--alpha-orange.svg)](#stato-del-progetto)
-[![Version](https://img.shields.io/badge/version-0.1.0-blue.svg)](CHANGELOG.md)
+[![Status](https://img.shields.io/badge/status-release%20candidate%20M7-orange.svg)](#stato-del-progetto)
+[![Version](https://img.shields.io/badge/version-0.2.0-blue.svg)](CHANGELOG.md)
 [![Rust](https://img.shields.io/badge/rust-1.100.1-orange.svg)](rust-toolchain.toml)
 [![License](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue.svg)](#licenza)
 
@@ -50,7 +50,7 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ## Stato del progetto
 
-Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4/M5 — Hypervisor, Golden Image, worker reale, rete/Frida**).
+Versione corrente: **0.2.0** (release candidate M7: hypervisor, Golden Image, worker reale, rete/Frida, analisi/STIX, prodotto).
 
 | Milestone | Contenuto | Stato |
 |---|---|---|
@@ -61,7 +61,7 @@ Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4/M5 — Hypervisor,
 | M4 | Analisi E2E benigna con artefatti e report; worker reale | Operativo: worker QEMU, collector auditd, process tree, report/artifact API; E2E Linux verificato |
 | M5 | Cattura rete e trace Frida dettagliate | Operativo: `network_mode=simulated` loopback, parser PCAP bounded, Frida trace dettagliata con limiti; E2E Linux verificato |
 | M6 | Correlazione, regole, IOC, ATT&CK, STIX | Operativo su eventi Linux normalizzati: correlazione PID/ProcessGuid sintetico, regole TOML versionate, IOC bounded, finding ATT&CK, bundle STIX 2.1 validato contro schema OASIS e API `/events`, `/api-calls`, `/network`, `/stix` paginata; E2E Linux verificato |
-| M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
+| M7 | Auth, UI, metriche, packaging, security review, release | Operativo: API key hashate/scope/`dev` loopback, rate limit, request-id/audit, admin images, UI Leptos/WASM con CSP, CLI `argusctl`, `/metrics` interni, retention job, systemd/container, SBOM, docs/threat model aggiornati; OIDC PKCE resta integrazione con provider reale |
 
 La roadmap completa e le invarianti di sicurezza sono in [`AGENTS.md`](AGENTS.md). Le decisioni architetturali sono in [`docs/adr/`](docs/adr/).
 
@@ -132,7 +132,7 @@ ARGUS tratta la riproducibilità come requisito di progetto, non come dettaglio 
 4. **Provenienza per ogni analisi:** il report registra `analysis_id`, hash del campione, hash/ID immagine, hash della configurazione redatta, versioni dei tool/worker, timestamp UTC, modalità di rete, flag di troncamento e SHA-256 di ogni artefatto.
 5. **Artefatti immutabili:** object store content-addressed; manifest atomico; nessuna modifica dopo la finalizzazione; nessun path filesystem esposto dall'API.
 6. **Ambiente di test deterministico:** test unitari e di integrazione con fake hypervisor/collector; golden test su fixture sanificate; E2E solo su host KVM con campione benigno e immagine verificata.
-7. **Build riproducibili:** build CI con toolchain pinned e `Cargo.lock`; in release verranno aggiunti SBOM e build container con input bloccati.
+7. **Build riproducibili:** build CI con toolchain pinned e `Cargo.lock`; SBOM CycloneDX per crate (`scripts/sbom.sh`), immagini container e unit systemd versionate in `deploy/`.
 8. **Limiti dichiarati:** Windows Update/telemetria possono cambiare l'immagine se non congelata; il comportamento del malware non è deterministico; la modalità di rete simulata non riproduce Internet reale. Questi limiti vengono registrati nel report e nella documentazione.
 
 ## Quick start
@@ -156,7 +156,7 @@ just check
 Output atteso di `argusctl version`:
 
 ```text
-argusctl 0.1.0
+argusctl 0.2.0
 ```
 
 ### PostgreSQL locale con Docker Compose
@@ -177,9 +177,9 @@ Il servizio ascolta solo su `127.0.0.1:5432`, crea i database `argus` e `argus_t
 
 Senza Docker, per sviluppo locale è possibile impostare `ARGUS_TEST_EMBEDDED=1` e lasciare che il solo test di integrazione avvii un PostgreSQL temporaneo tramite `postgresql_embedded` (richiede rete al primo setup). Questa modalità non è il default e non sostituisce il servizio Docker/CI.
 
-### Avvio API (M1)
+### Avvio API (M7)
 
-`argus-api` richiede PostgreSQL e una API key via ambiente:
+`argus-api` richiede PostgreSQL e una API key via ambiente in `auth.mode=dev` (solo loopback); in produzione usare `ARGUS_AUTH_MODE=api_key` e creare chiavi hashate con `argusctl admin key-create`. Per servire la UI, eseguire `scripts/build-web.sh` e impostare `ARGUS_WEB_DIR=web/dist`.
 
 ```bash
 set -a; . ./.env; set +a
@@ -201,12 +201,16 @@ Endpoint M1:
 - `GET /api/v1/analyses/{id}/network` — riepilogo rete.
 - `GET /api/v1/analyses/{id}/stix` — bundle STIX 2.1.
 - `GET /api/v1/analyses/{id}/artifacts` — manifest artefatti.
-- `GET /api/v1/analyses/{id}/artifacts/{kind}` — download artefatto.
+- `GET /api/v1/analyses/{id}/artifacts/{kind}` — download artefatto (campione disabilitato di default).
+- `GET/POST /api/v1/admin/images` — registro immagini (scope `admin`).
+- `GET /ui/` — web UI Leptos/WASM statica servita da `argus-api`.
+- `GET /metrics` — endpoint Prometheus su listener interno (API `127.0.0.1:9090`, worker `127.0.0.1:9091`).
 - `GET /api/v1/openapi.json` — specifica OpenAPI 3.1 generata (pubblica).
 - `GET /healthz`, `GET /readyz` — health/readiness non autenticati.
-- Tutte le route `/api/v1/*` richiedono `Authorization: Bearer <ARGUS_API_KEY>` (eccetto `openapi.json`).
+- Tutte le route protette `/api/v1/*` richiedono `Authorization: Bearer <API key>` (in `dev` è `ARGUS_API_KEY`; in `api_key` una chiave emessa da `argusctl admin key-create`) e applicano rate limit per chiave. `/api/v1/openapi.json`, `/healthz`, `/readyz`, `/ui/` e `/metrics` (listener interno) sono separati.
 
-- `argus-worker` include il binario reale e `SandboxJobHandler` (QEMU/KVM, Frida spawn-before-resume, raccolta artefatti, cleanup); `argus-hypervisor` implementa il backend QEMU/KVM con adapter Linux/Windows; `argus-collectors` copre auditd, PCAP e Frida; `argus-analysis` produce eventi normalizzati, process tree, IOC e finding da regole versionate; `argus-report` genera report e bundle STIX 2.1; `web/` e l'autenticazione avanzata restano in M7.
+- `argusctl` fornisce `submit`, `status`, `report`, `cancel`, `export-stix`, `doctor`, `admin key/image` e `retention cleanup`.
+- `argus-worker` include il binario reale e `SandboxJobHandler` (QEMU/KVM, Frida spawn-before-resume, raccolta artefatti, cleanup); `argus-hypervisor` implementa il backend QEMU/KVM con adapter Linux/Windows; `argus-collectors` copre auditd, PCAP e Frida; `argus-analysis` produce eventi normalizzati, process tree, IOC e finding da regole versionate; `argus-report` genera report e bundle STIX 2.1; `web/` è la UI Leptos/WASM servita dall'API.
 
 ### Golden Image (M3)
 
@@ -319,6 +323,15 @@ Il prototipo Python legacy vive in `../legacy/` e non viene compilato né esegui
 - [`docs/operations.md`](docs/operations.md) — deployment, configurazione, storage, retention, osservabilità.
 - [`docs/versioning.md`](docs/versioning.md) — Semantic Versioning, Conventional Commits, release.
 - [`docs/adr/`](docs/adr/) — Architecture Decision Records.
+
+## Deployment e UI (M7)
+
+- **Auth**: `auth.mode = "dev"` accetta `ARGUS_API_KEY` solo con bind loopback; `auth.mode = "api_key"` usa chiavi hashate in PostgreSQL con scope `submit`, `read`, `admin`.
+- **UI**: build con `scripts/build-web.sh` (Leptos CSR → `web/dist`) e servita da `argus-api` su `/ui/` con CSP; `ARGUS_WEB_DIR` seleziona la directory.
+- **CLI**: `argusctl submit FILE --api-url ... --api-key ...`, `status`, `report`, `cancel`, `export-stix`, `doctor`, `admin`, `retention`.
+- **Packaging**: unit systemd in `deploy/systemd/` (`argus-api`, `argus-worker`, `argus-retention.timer`), immagini/Compose in `deploy/docker/` e `deploy/compose.prod.yaml`; copiare `config/argus.toml.example` in `config/argus.toml` e `deploy/.env.example` in `deploy/.env`. Il worker richiede `/dev/kvm` e QEMU.
+- **Retention**: job separato `argusctl retention cleanup` (default 30 giorni artefatti PCAP/NDJSON, 90 giorni analisi/report/STIX) con modalità `--dry-run`.
+- **SBOM**: `scripts/sbom.sh` con `cargo-cyclonedx`.
 
 ## Licenza
 

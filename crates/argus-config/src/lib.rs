@@ -24,6 +24,20 @@ pub const DEFAULT_MAX_CONCURRENT_VMS: u32 = 1;
 pub const DEFAULT_DATABASE_URL: &str = "postgres://argus:argus@127.0.0.1:5432/argus";
 /// Default API listen address (loopback for local development).
 pub const DEFAULT_API_BIND_ADDR: &str = "127.0.0.1:8080";
+/// Default internal API metrics listen address.
+pub const DEFAULT_METRICS_BIND_ADDR: &str = "127.0.0.1:9090";
+/// Default internal worker metrics listen address.
+pub const DEFAULT_WORKER_METRICS_BIND_ADDR: &str = "127.0.0.1:9091";
+/// Default static web UI directory.
+pub const DEFAULT_WEB_DIR: &str = "web/dist";
+/// Default authentication mode (`dev` or `api_key`).
+pub const DEFAULT_AUTH_MODE: &str = "dev";
+/// Default API rate limit per key per minute (0 disables limiting).
+pub const DEFAULT_RATE_LIMIT_PER_MINUTE: u32 = 120;
+/// Default retention for large derived artifacts (PCAP/NDJSON) in days.
+pub const DEFAULT_ARTIFACT_RETENTION_DAYS: u32 = 30;
+/// Default retention for terminal analyses/reports/STIX in days.
+pub const DEFAULT_ANALYSIS_RETENTION_DAYS: u32 = 90;
 /// Default worker lease duration in seconds.
 pub const DEFAULT_WORKER_LEASE_SECONDS: u64 = 60;
 /// Default worker heartbeat interval in seconds.
@@ -384,6 +398,73 @@ impl QemuConfig {
     }
 }
 
+/// API authentication and throttling configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AuthConfig {
+    /// Authentication mode: `dev` (single env key, loopback only) or `api_key` (DB key hashes).
+    pub mode: String,
+    /// Maximum requests per key per minute; 0 disables rate limiting.
+    pub rate_limit_per_minute: u32,
+}
+
+impl Default for AuthConfig {
+    fn default() -> Self {
+        Self {
+            mode: DEFAULT_AUTH_MODE.into(),
+            rate_limit_per_minute: DEFAULT_RATE_LIMIT_PER_MINUTE,
+        }
+    }
+}
+
+impl AuthConfig {
+    /// Validates authentication settings.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.mode != "dev" && self.mode != "api_key" {
+            return Err(ConfigError::Invalid(
+                "auth.mode must be 'dev' or 'api_key'".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Retention configuration for the separate cleanup job.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct RetentionConfig {
+    /// Days after which PCAP/NDJSON/trace artifacts are eligible for pruning.
+    pub artifact_days: u32,
+    /// Days after which terminal analyses and their reports/STIX are eligible for pruning.
+    pub analysis_days: u32,
+}
+
+impl Default for RetentionConfig {
+    fn default() -> Self {
+        Self {
+            artifact_days: DEFAULT_ARTIFACT_RETENTION_DAYS,
+            analysis_days: DEFAULT_ANALYSIS_RETENTION_DAYS,
+        }
+    }
+}
+
+impl RetentionConfig {
+    /// Validates retention bounds.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.artifact_days == 0 || self.analysis_days == 0 {
+            return Err(ConfigError::Invalid(
+                "retention days must be greater than zero".into(),
+            ));
+        }
+        if self.analysis_days < self.artifact_days {
+            return Err(ConfigError::Invalid(
+                "retention.analysis_days must be greater than or equal to artifact_days".into(),
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Top-level ARGUS configuration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -400,6 +481,18 @@ pub struct ArgusConfig {
     pub database_url: String,
     /// Address on which the HTTP API listens.
     pub api_bind_addr: String,
+    /// Address on which the internal API metrics listener binds.
+    pub metrics_bind_addr: String,
+    /// Address on which the internal worker metrics listener binds.
+    pub worker_metrics_bind_addr: String,
+    /// Whether raw sample download is allowed through the API (disabled by default).
+    pub allow_sample_download: bool,
+    /// Directory containing the built static web UI (`index.html`, `pkg/`).
+    pub web_dir: PathBuf,
+    /// Authentication and rate-limit settings.
+    pub auth: AuthConfig,
+    /// Retention policy for the cleanup job.
+    pub retention: RetentionConfig,
     /// Worker lease duration in seconds.
     pub worker_lease_seconds: u64,
     /// Worker heartbeat interval in seconds.
@@ -427,6 +520,12 @@ impl Default for ArgusConfig {
             max_concurrent_vms: DEFAULT_MAX_CONCURRENT_VMS,
             database_url: DEFAULT_DATABASE_URL.into(),
             api_bind_addr: DEFAULT_API_BIND_ADDR.into(),
+            metrics_bind_addr: DEFAULT_METRICS_BIND_ADDR.into(),
+            worker_metrics_bind_addr: DEFAULT_WORKER_METRICS_BIND_ADDR.into(),
+            allow_sample_download: false,
+            web_dir: PathBuf::from(DEFAULT_WEB_DIR),
+            auth: AuthConfig::default(),
+            retention: RetentionConfig::default(),
             worker_lease_seconds: DEFAULT_WORKER_LEASE_SECONDS,
             worker_heartbeat_seconds: DEFAULT_WORKER_HEARTBEAT_SECONDS,
             worker_poll_interval_ms: DEFAULT_WORKER_POLL_INTERVAL_MS,
@@ -487,6 +586,30 @@ impl ArgusConfig {
         }
         if let Some(value) = env_value("ARGUS_API_BIND_ADDR")? {
             self.api_bind_addr = value;
+        }
+        if let Some(value) = env_value("ARGUS_METRICS_BIND_ADDR")? {
+            self.metrics_bind_addr = value;
+        }
+        if let Some(value) = env_value("ARGUS_WORKER_METRICS_BIND_ADDR")? {
+            self.worker_metrics_bind_addr = value;
+        }
+        if let Some(value) = env_parse("ARGUS_ALLOW_SAMPLE_DOWNLOAD")? {
+            self.allow_sample_download = value;
+        }
+        if let Some(value) = env_value("ARGUS_WEB_DIR")? {
+            self.web_dir = PathBuf::from(value);
+        }
+        if let Some(value) = env_value("ARGUS_AUTH_MODE")? {
+            self.auth.mode = value;
+        }
+        if let Some(value) = env_parse("ARGUS_RATE_LIMIT_PER_MINUTE")? {
+            self.auth.rate_limit_per_minute = value;
+        }
+        if let Some(value) = env_parse("ARGUS_RETENTION_ARTIFACT_DAYS")? {
+            self.retention.artifact_days = value;
+        }
+        if let Some(value) = env_parse("ARGUS_RETENTION_ANALYSIS_DAYS")? {
+            self.retention.analysis_days = value;
         }
         if let Some(value) = env_parse("ARGUS_MAX_SAMPLE_BYTES")? {
             self.max_sample_bytes = value;
@@ -573,11 +696,28 @@ impl ArgusConfig {
                 "api_bind_addr must not be empty".into(),
             ));
         }
+        if self.api_bind_addr.parse::<std::net::SocketAddr>().is_err() {
+            return Err(ConfigError::Invalid(
+                "api_bind_addr must be a valid socket address".into(),
+            ));
+        }
+        if !self.metrics_bind_addr.is_empty()
+            && self
+                .metrics_bind_addr
+                .parse::<std::net::SocketAddr>()
+                .is_err()
+        {
+            return Err(ConfigError::Invalid(
+                "metrics_bind_addr must be empty or a valid socket address".into(),
+            ));
+        }
         if self.max_sample_bytes == 0 {
             return Err(ConfigError::Invalid(
                 "max_sample_bytes must be greater than zero".into(),
             ));
         }
+        self.auth.validate()?;
+        self.retention.validate()?;
         if self.analysis_duration_seconds == 0 {
             return Err(ConfigError::Invalid(
                 "analysis_duration_seconds must be greater than zero".into(),
@@ -777,5 +917,25 @@ mod tests {
     fn default_profile_must_exist() {
         let error = ArgusConfig::load_from_str("default_profile = \"missing\"\n");
         assert!(matches!(error, Err(ConfigError::Invalid(_))));
+    }
+    #[test]
+    fn m7_auth_metrics_and_retention_validate() {
+        let config = ArgusConfig::load_from_str(
+            "auth = { mode = \"api_key\", rate_limit_per_minute = 5 }\nmetrics_bind_addr = \"127.0.0.1:9191\"\nallow_sample_download = true\nretention = { artifact_days = 7, analysis_days = 30 }\n",
+        )
+        .expect("valid m7 config");
+        assert_eq!(config.auth.mode, "api_key");
+        assert_eq!(config.auth.rate_limit_per_minute, 5);
+        assert_eq!(config.metrics_bind_addr, "127.0.0.1:9191");
+        assert!(config.allow_sample_download);
+        assert_eq!(config.retention.artifact_days, 7);
+        assert!(matches!(
+            ArgusConfig::load_from_str("[auth]\nmode = \"none\"\n"),
+            Err(ConfigError::Invalid(_))
+        ));
+        assert!(matches!(
+            ArgusConfig::load_from_str("[retention]\nartifact_days = 40\nanalysis_days = 30\n"),
+            Err(ConfigError::Invalid(_))
+        ));
     }
 }

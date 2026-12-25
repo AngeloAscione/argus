@@ -82,3 +82,23 @@ The normative list is in [`../AGENTS.md`](../AGENTS.md) §5. Critical invariants
 Update this document whenever a change touches hypervisor, network, guest agent,
 sample execution, upload/API auth, artifact storage, or cleanup. Security-sensitive
 changes require tests for each negative case named in this document.
+
+## M7 product review notes
+
+- API keys are high-entropy random tokens stored only as SHA-256 hashes; raw keys
+  are shown once by `argusctl admin key create`. Keys support expiry/revocation
+  and least-privilege scopes (`submit`/`read`/`admin`). `dev` mode is restricted
+  to loopback binding.
+- Per-key rate limiting, request IDs and audit logging reduce abuse and improve
+  traceability; logs never include sample bytes/payloads/API keys.
+- Raw sample download is disabled by default; artifact endpoints validate kind and
+  never accept filesystem paths.
+- The web UI is Rust/WASM served with strict CSP (`frame-ancestors 'none'`,
+  `object-src 'none'`, `wasm-unsafe-eval` only) and never uses `innerHTML`.
+- Retention cleanup protects reports/STIX while pruning large artifacts, deletes
+  blobs only when unreferenced, and supports `--dry-run`.
+- Metrics listeners bind to loopback internal addresses; production reverse proxy
+  must not expose `/metrics`.
+- Container deployment still requires a trusted host and `/dev/kvm`; the worker
+  image must be run only on the dedicated KVM host. OIDC/PKCE provider
+  integration remains a documented follow-up (ADR-0009).

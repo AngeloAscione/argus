@@ -31,8 +31,9 @@ guest/windows/*.iso
 guest/windows/*.qcow2
 
 # Frontend build outputs
-web/dist/
+web/dist/pkg/
 web/pkg/
+web/target/
 node_modules/
 
 # Python / legacy tooling

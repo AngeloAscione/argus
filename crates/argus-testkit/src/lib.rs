@@ -3,23 +3,27 @@
 //! Never place real malware or production secrets here.
 
 use argus_domain::{
-    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore,
-    CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor, HypervisorError,
-    ReconcileReport, SampleLaunch, SampleRecord, SampleSha256, StoreError, StoredBlob, VmHandle,
+    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ApiKeyRecord, ArtifactRecord,
+    AuditLogRecord, BlobStore, CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor,
+    HypervisorError, ImageRecord, ReconcileReport, RetentionDbReport, SampleLaunch, SampleRecord,
+    SampleSha256, StoreError, StoredBlob, VmHandle,
 };
 use argus_orchestrator::{JobContext, JobHandler, JobOutcome, OrchestratorError};
 use async_trait::async_trait;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 use time::OffsetDateTime;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 struct RepositoryState {
     samples: HashMap<SampleSha256, SampleRecord>,
     analyses: HashMap<AnalysisId, Analysis>,
     artifacts: Vec<ArtifactRecord>,
+    api_keys: HashMap<String, ApiKeyRecord>,
+    images: Vec<ImageRecord>,
+    audit_logs: Vec<AuditLogRecord>,
 }
 
 /// In-memory implementation of [`AnalysisRepository`] for tests.
@@ -38,6 +42,11 @@ impl MemoryRepository {
         self.state
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Returns a snapshot of audit log entries for test assertions.
+    pub fn audit_logs(&self) -> Vec<AuditLogRecord> {
+        self.lock().audit_logs.clone()
     }
 }
 
@@ -270,6 +279,227 @@ impl AnalysisRepository for MemoryRepository {
         artifacts.sort_by(|left, right| left.kind.cmp(&right.kind));
         Ok(artifacts)
     }
+
+    async fn queue_depth(&self) -> Result<u64, StoreError> {
+        let state = self.lock();
+        Ok(state
+            .analyses
+            .values()
+            .filter(|analysis| analysis.status == AnalysisStatus::Queued)
+            .count() as u64)
+    }
+
+    async fn insert_api_key(&self, key: &ApiKeyRecord) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if state.api_keys.contains_key(&key.id)
+            || state
+                .api_keys
+                .values()
+                .any(|existing| existing.key_hash == key.key_hash)
+        {
+            return Err(StoreError::Conflict(format!("api key {} exists", key.id)));
+        }
+        state.api_keys.insert(key.id.clone(), key.clone());
+        Ok(())
+    }
+
+    async fn get_api_key_by_hash(&self, hash: &str) -> Result<Option<ApiKeyRecord>, StoreError> {
+        Ok(self
+            .lock()
+            .api_keys
+            .values()
+            .find(|key| key.key_hash == hash)
+            .cloned())
+    }
+
+    async fn list_api_keys(&self) -> Result<Vec<ApiKeyRecord>, StoreError> {
+        let mut keys: Vec<_> = self.lock().api_keys.values().cloned().collect();
+        keys.sort_by(|left, right| {
+            right
+                .created_at
+                .cmp(&left.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        Ok(keys)
+    }
+
+    async fn revoke_api_key(&self, id: &str, now: OffsetDateTime) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some(key) = state.api_keys.get_mut(id) else {
+            return Ok(false);
+        };
+        if key.revoked_at.is_some() {
+            return Ok(false);
+        }
+        key.revoked_at = Some(now);
+        Ok(true)
+    }
+
+    async fn insert_image(&self, image: &ImageRecord) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        if let Some(existing) = state
+            .images
+            .iter_mut()
+            .find(|item| item.profile == image.profile && item.image_id == image.image_id)
+        {
+            *existing = image.clone();
+        } else {
+            state.images.push(image.clone());
+        }
+        Ok(())
+    }
+
+    async fn list_images(&self) -> Result<Vec<ImageRecord>, StoreError> {
+        let mut images = self.lock().images.clone();
+        images.sort_by(|left, right| {
+            left.profile
+                .cmp(&right.profile)
+                .then_with(|| left.image_id.cmp(&right.image_id))
+        });
+        Ok(images)
+    }
+
+    async fn insert_audit_log(&self, entry: &AuditLogRecord) -> Result<(), StoreError> {
+        self.lock().audit_logs.push(entry.clone());
+        Ok(())
+    }
+
+    async fn retention_cleanup(
+        &self,
+        artifact_cutoff: OffsetDateTime,
+        analysis_cutoff: OffsetDateTime,
+        protected_kinds: &[String],
+        limit: u32,
+        dry_run: bool,
+    ) -> Result<RetentionDbReport, StoreError> {
+        let snapshot = if dry_run {
+            Some(self.lock().clone())
+        } else {
+            None
+        };
+        let mut working = snapshot.unwrap_or_default();
+        let mut guard = if dry_run { None } else { Some(self.lock()) };
+        let target = match guard.as_deref_mut() {
+            Some(state) => state,
+            None => &mut working,
+        };
+        retention_cleanup_state(
+            target,
+            artifact_cutoff,
+            analysis_cutoff,
+            protected_kinds,
+            limit,
+        )
+    }
+
+    async fn is_blob_referenced(&self, sha256: &SampleSha256) -> Result<bool, StoreError> {
+        let state = self.lock();
+        let sample_ref = state.samples.contains_key(sha256);
+        let artifact_ref = state
+            .artifacts
+            .iter()
+            .any(|artifact| &artifact.sha256 == sha256);
+        Ok(sample_ref || artifact_ref)
+    }
+}
+
+fn retention_cleanup_state(
+    state: &mut RepositoryState,
+    artifact_cutoff: OffsetDateTime,
+    analysis_cutoff: OffsetDateTime,
+    protected_kinds: &[String],
+    limit: u32,
+) -> Result<RetentionDbReport, StoreError> {
+    let mut report = RetentionDbReport::default();
+    let mut candidates = BTreeSet::new();
+    let limit = limit.clamp(1, 500) as usize;
+    let terminal = |status: AnalysisStatus| {
+        matches!(
+            status,
+            AnalysisStatus::Completed | AnalysisStatus::Failed | AnalysisStatus::Cancelled
+        )
+    };
+
+    let mut removed_artifacts = 0;
+    let mut retained = Vec::new();
+    let existing_artifacts = std::mem::take(&mut state.artifacts);
+    for artifact in existing_artifacts {
+        let terminal_analysis = state
+            .analyses
+            .get(&artifact.analysis_id)
+            .is_some_and(|analysis| terminal(analysis.status));
+        if removed_artifacts < limit
+            && terminal_analysis
+            && artifact.created_at < artifact_cutoff
+            && !protected_kinds.contains(&artifact.kind)
+        {
+            candidates.insert(artifact.sha256.clone());
+            removed_artifacts += 1;
+        } else {
+            retained.push(artifact);
+        }
+    }
+    state.artifacts = retained;
+    report.artifacts_deleted = removed_artifacts as u64;
+
+    let mut expired_ids: Vec<AnalysisId> = state
+        .analyses
+        .values()
+        .filter(|analysis| {
+            terminal(analysis.status)
+                && analysis.finished_at.unwrap_or(analysis.created_at) < analysis_cutoff
+        })
+        .map(|analysis| analysis.id)
+        .collect();
+    expired_ids.sort_by_key(|id| std::cmp::Reverse(*id));
+    expired_ids.truncate(limit);
+    for id in expired_ids {
+        if let Some(analysis) = state.analyses.remove(&id) {
+            candidates.insert(analysis.sample_sha256.clone());
+            for artifact in &state.artifacts {
+                if artifact.analysis_id == id {
+                    candidates.insert(artifact.sha256.clone());
+                }
+            }
+            state
+                .artifacts
+                .retain(|artifact| artifact.analysis_id != id);
+            report.analyses_deleted += 1;
+        }
+    }
+
+    let referenced: BTreeSet<SampleSha256> = state
+        .analyses
+        .values()
+        .map(|analysis| analysis.sample_sha256.clone())
+        .collect();
+    let orphan_samples: Vec<_> = state
+        .samples
+        .keys()
+        .filter(|sha| !referenced.contains(*sha))
+        .cloned()
+        .collect();
+    for sha in orphan_samples {
+        state.samples.remove(&sha);
+        candidates.insert(sha);
+        report.samples_deleted += 1;
+    }
+    let still_referenced: BTreeSet<SampleSha256> = state
+        .analyses
+        .values()
+        .map(|analysis| analysis.sample_sha256.clone())
+        .chain(
+            state
+                .artifacts
+                .iter()
+                .map(|artifact| artifact.sha256.clone()),
+        )
+        .collect();
+    report.blob_candidates = candidates
+        .into_iter()
+        .filter(|sha| !still_referenced.contains(sha))
+        .collect();
+    Ok(report)
 }
 
 /// In-memory implementation of [`BlobStore`] for tests.
@@ -317,6 +547,24 @@ impl BlobStore for MemoryBlobStore {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains_key(sha256))
+    }
+
+    async fn size(&self, sha256: &SampleSha256) -> Result<Option<u64>, StoreError> {
+        Ok(self
+            .blobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(sha256)
+            .map(|bytes| bytes.len() as u64))
+    }
+
+    async fn delete(&self, sha256: &SampleSha256) -> Result<bool, StoreError> {
+        Ok(self
+            .blobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(sha256)
+            .is_some())
     }
 
     async fn ping(&self) -> Result<(), StoreError> {

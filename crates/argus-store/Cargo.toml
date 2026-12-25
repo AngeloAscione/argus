@@ -11,7 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-argus-domain = { version = "0.1.0", path = "../argus-domain" }
+serde.workspace = true
+argus-domain = { version = "0.2.0", path = "../argus-domain" }
 async-trait.workspace = true
 hex.workspace = true
 sha2.workspace = true
@@ -24,5 +25,6 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+argus-testkit = { version = "0.2.0", path = "../argus-testkit" }
 postgresql_embedded = { version = "0.22", default-features = false, features = ["theseus", "tokio", "tls-rustls-ring"] }
 tempfile.workspace = true

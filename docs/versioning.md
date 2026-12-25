@@ -14,7 +14,7 @@ indipendente i contratti esterni (schema report, API HTTP).
     incompatibili incrementano `MINOR`.
   - `PATCH`: correzioni retrocompatibili e ottimizzazioni senza cambi di contratto.
 - Pre-release e build metadata seguono SemVer (`0.2.0-rc.1`, `1.0.0+ci.42`).
-- La versione corrente è `0.1.0` (sviluppo iniziale, M0).
+- La versione corrente è `0.2.0` (release candidate M7).
 
 ## Conventional Commits → release
 

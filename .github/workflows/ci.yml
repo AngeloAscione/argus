@@ -62,3 +62,40 @@ jobs:
 
       - name: cargo-deny
         uses: EmbarkStudios/cargo-deny-action@v2
+
+  web:
+    name: Web UI WASM check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Cache cargo registry
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: web
+      - name: Check web UI
+        run: cargo check --manifest-path web/Cargo.toml --target wasm32-unknown-unknown
+
+  sbom:
+    name: SBOM
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@1.100.1
+      - name: Install cargo-cyclonedx
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-cyclonedx
+      - name: Generate CycloneDX SBOM
+        run: ./scripts/sbom.sh target/sbom
+      - name: Upload SBOM
+        uses: actions/upload-artifact@v4
+        with:
+          name: argus-cyclonedx-sbom
+          path: target/sbom/*.cdx.json

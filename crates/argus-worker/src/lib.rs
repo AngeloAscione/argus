@@ -4,6 +4,7 @@
 //! finalizes handler outcomes, and marks failed analyses. The production
 //! QEMU/KVM handler lives in [`sandbox`]; tests also use `argus-testkit`.
 
+pub mod metrics;
 mod sandbox;
 
 pub use sandbox::{SandboxJobHandler, SandboxSettings};

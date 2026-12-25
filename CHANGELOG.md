@@ -5,7 +5,35 @@ All notable changes to ARGUS are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/)
 and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.2.0] - 2026-12-25
+
+### Added (M7)
+
+- Authentication modes `dev` (loopback-only static key) and `api_key` (hashed
+  keys in `api_keys` with scopes `submit`/`read`/`admin`, expiry/revocation);
+  per-key rate limiting; `X-Request-Id`; audit log for submit/cancel/download/
+  admin actions; admin image registry API.
+- Static web UI built with Leptos 0.8 CSR in `web/` (Leptos/WASM target),
+  served by `argus-api` at `/ui/` with CSP/security headers, API key entry in
+  localStorage, submissions, analysis list, polling status, findings/IOCs/
+  process tree, network, timeline and report/STIX downloads.
+- `argusctl` commands: `submit`, `status`, `report`, `cancel`, `export-stix`,
+  `doctor`, `admin key create/list/revoke`, `admin image add/list`, and
+  `retention cleanup --dry-run`.
+- Internal Prometheus listeners: API (`/metrics` on 127.0.0.1:9090) and worker
+  (127.0.0.1:9091) with queue depth, requests/errors/rate-limits/submissions,
+  active VMs, phase timings, truncations, Frida drops, lease/orphan counters.
+- Retention cleanup service with terminal-analysis guard, artifact-kind
+  protection for report/STIX, unreferenced CAS blob deletion and dry-run mode;
+  defaults 30 days artifacts / 90 days analyses.
+- Deployment: systemd units (`argus-api`, `argus-worker`, `argus-retention`),
+  container recipes, production Compose, `scripts/build-web.sh`,
+  `scripts/sbom.sh`, config examples (`web_dir`, `auth`, `metrics`,
+  `worker_metrics_bind_addr`, `retention`, sample download guard by default).
+- Tests: API auth/scope/rate-limit/request-id/audit/admin/sample-download/UI
+  static serving/CSP, retention service and PostgreSQL M7 repository roundtrip,
+  web WASM check/build; docs/threat model/ADR-0003 updated, ADR-0009 added.
+- Version bumped to `0.2.0` (release candidate).
 
 ### Added
 

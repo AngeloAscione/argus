@@ -1,0 +1,13 @@
+.git
+.gitignore
+target
+web/target
+.argus
+argus_build
+*/*.qcow2
+*.iso
+*.pcap
+*.evtx
+.env
+.env.*
+secrets

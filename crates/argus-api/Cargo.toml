@@ -11,9 +11,9 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-argus-config = { version = "0.1.0", path = "../argus-config" }
-argus-domain = { version = "0.1.0", path = "../argus-domain" }
-argus-store = { version = "0.1.0", path = "../argus-store" }
+argus-config = { version = "0.2.0", path = "../argus-config" }
+argus-domain = { version = "0.2.0", path = "../argus-domain" }
+argus-store = { version = "0.2.0", path = "../argus-store" }
 axum.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -28,7 +28,7 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-argus-testkit = { version = "0.1.0", path = "../argus-testkit" }
+argus-testkit = { version = "0.2.0", path = "../argus-testkit" }
 hex.workspace = true
 http-body-util = "0.1"
 sha2.workspace = true

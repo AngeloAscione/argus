@@ -11,8 +11,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
-argus-collectors = { version = "0.1.0", path = "../argus-collectors" }
-argus-domain = { version = "0.1.0", path = "../argus-domain" }
+argus-collectors = { version = "0.2.0", path = "../argus-collectors" }
+argus-domain = { version = "0.2.0", path = "../argus-domain" }
 serde.workspace = true
 serde_json.workspace = true
 time.workspace = true
