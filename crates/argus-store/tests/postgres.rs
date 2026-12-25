@@ -7,6 +7,9 @@ use postgresql_embedded::PostgreSQL;
 use sqlx::postgres::PgPoolOptions;
 use time::{Duration, OffsetDateTime};
 
+static TEST_SERIAL: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 enum TestDatabase {
     External(String),
     Embedded {
@@ -115,6 +118,7 @@ fn analysis(
 
 #[tokio::test]
 async fn postgres_repository_queue_and_reconcile_roundtrip() {
+    let _serial = TEST_SERIAL.lock().await;
     let Some(database) = TestDatabase::start().await else {
         return;
     };
@@ -387,6 +391,7 @@ async fn postgres_repository_queue_and_reconcile_roundtrip() {
 
 #[tokio::test]
 async fn postgres_m7_keys_images_audit_queue_and_retention_roundtrip() {
+    let _serial = TEST_SERIAL.lock().await;
     let Some(database) = TestDatabase::start().await else {
         return;
     };
