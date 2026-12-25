@@ -184,6 +184,22 @@ async fn postgres_repository_queue_and_reconcile_roundtrip() {
         claimed_a.lease_expires_at,
         Some(now + Duration::seconds(30))
     );
+    assert!(
+        store
+            .set_image_id(claimed_a.id, "linux-debian-test-image")
+            .await
+            .expect("set image id")
+    );
+    assert_eq!(
+        store
+            .get_analysis(analysis_a.id)
+            .await
+            .expect("get")
+            .expect("exists")
+            .image_id
+            .as_deref(),
+        Some("linux-debian-test-image")
+    );
 
     let claimed_b = store
         .claim_next("worker-2", now, Duration::seconds(30))

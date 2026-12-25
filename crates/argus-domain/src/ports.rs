@@ -69,6 +69,9 @@ pub trait AnalysisRepository: Send + Sync {
         error_message: Option<&str>,
     ) -> Result<bool, StoreError>;
 
+    /// Records the guest image identifier observed during readiness checks.
+    async fn set_image_id(&self, id: AnalysisId, image_id: &str) -> Result<bool, StoreError>;
+
     /// Requests cancellation of a non-terminal analysis.
     async fn request_cancel(&self, id: AnalysisId, now: OffsetDateTime)
     -> Result<bool, StoreError>;

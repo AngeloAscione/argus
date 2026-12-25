@@ -1,8 +1,12 @@
 //! Worker service core for ARGUS.
 //!
 //! The worker claims queued analyses, extends leases while a handler runs,
-//! finalizes handler outcomes, and marks failed analyses. A later milestone
-//! adds a production `JobHandler` backed by QEMU/KVM; tests use `argus-testkit`.
+//! finalizes handler outcomes, and marks failed analyses. The production
+//! QEMU/KVM handler lives in [`sandbox`]; tests also use `argus-testkit`.
+
+mod sandbox;
+
+pub use sandbox::{SandboxJobHandler, SandboxSettings};
 
 use argus_domain::{
     Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ReconcileReport, StoreError,

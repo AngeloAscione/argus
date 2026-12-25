@@ -91,6 +91,13 @@ checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
 [[package]]
 name = "argus-analysis"
 version = "0.1.0"
+dependencies = [
+ "argus-collectors",
+ "argus-domain",
+ "serde",
+ "serde_json",
+ "time",
+]
 
 [[package]]
 name = "argus-api"
@@ -128,6 +135,9 @@ dependencies = [
 [[package]]
 name = "argus-collectors"
 version = "0.1.0"
+dependencies = [
+ "time",
+]
 
 [[package]]
 name = "argus-config"
@@ -182,6 +192,7 @@ dependencies = [
 name = "argus-report"
 version = "0.1.0"
 dependencies = [
+ "argus-analysis",
  "argus-domain",
  "serde",
  "serde_json",
@@ -224,13 +235,30 @@ dependencies = [
 name = "argus-worker"
 version = "0.1.0"
 dependencies = [
+ "argus-analysis",
+ "argus-api",
+ "argus-collectors",
+ "argus-config",
  "argus-domain",
+ "argus-hypervisor",
  "argus-orchestrator",
+ "argus-report",
+ "argus-store",
  "argus-testkit",
+ "async-trait",
+ "axum",
+ "hex",
+ "http-body-util",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "thiserror",
  "time",
  "tokio",
+ "tower",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

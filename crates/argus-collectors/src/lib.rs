@@ -1,5 +1,9 @@
 //! Telemetry collectors for ARGUS.
 //!
-//! Sysmon EVTX ingestion, Frida session/trace collection, and PCAP capture and
-//! parsing belong here. Collectors must enforce bounded memory and explicit
-//! truncation flags. Implementation starts in milestones M4 and M5.
+//! Linux auditd log ingestion is implemented here; Sysmon EVTX, Frida
+//! session/trace collection, and PCAP parsing belong here as later milestones.
+//! Collectors must enforce bounded memory and explicit truncation flags.
+
+pub mod audit;
+
+pub use audit::{AuditLog, AuditRecord, parse_audit_log};

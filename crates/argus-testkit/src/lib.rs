@@ -174,6 +174,15 @@ impl AnalysisRepository for MemoryRepository {
         Ok(true)
     }
 
+    async fn set_image_id(&self, id: AnalysisId, image_id: &str) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some(analysis) = state.analyses.get_mut(&id) else {
+            return Ok(false);
+        };
+        analysis.image_id = Some(image_id.to_string());
+        Ok(true)
+    }
+
     async fn request_cancel(
         &self,
         id: AnalysisId,
@@ -359,12 +368,34 @@ impl FakeJobHandler {
 #[derive(Debug, Clone, Default)]
 pub struct FakeHypervisor {
     calls: Arc<Mutex<Vec<String>>>,
+    artifacts: Arc<Mutex<Vec<CollectedArtifact>>>,
+    fail_operation: Arc<Mutex<Option<String>>>,
 }
 
 impl FakeHypervisor {
     /// Creates a fake hypervisor that records lifecycle calls.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Creates a fake hypervisor that returns the given collected artifacts.
+    pub fn with_artifacts(artifacts: Vec<CollectedArtifact>) -> Self {
+        let fake = Self::default();
+        *fake
+            .artifacts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = artifacts;
+        fake
+    }
+
+    /// Creates a fake hypervisor that fails the named lifecycle operation.
+    pub fn failing_on(operation: &str) -> Self {
+        let fake = Self::default();
+        *fake
+            .fail_operation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(operation.to_string());
+        fake
     }
 
     /// Returns the recorded lifecycle calls in order.
@@ -381,12 +412,26 @@ impl FakeHypervisor {
     fn record(&self, call: &str) {
         self.lock_calls().push(call.to_string());
     }
+
+    fn check_failure(&self, operation: &str) -> Result<(), HypervisorError> {
+        let fail = self
+            .fail_operation
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if fail.as_deref() == Some(operation) {
+            return Err(HypervisorError::Guest(format!(
+                "forced failure at {operation}"
+            )));
+        }
+        Ok(())
+    }
 }
 
 #[async_trait]
 impl Hypervisor for FakeHypervisor {
     async fn provision(&self, analysis: &Analysis) -> Result<VmHandle, HypervisorError> {
         self.record("provision");
+        self.check_failure("provision")?;
         Ok(VmHandle {
             analysis_id: analysis.id,
             profile: analysis.profile.clone(),
@@ -404,7 +449,7 @@ impl Hypervisor for FakeHypervisor {
         _timeout: std::time::Duration,
     ) -> Result<(), HypervisorError> {
         self.record("boot");
-        Ok(())
+        self.check_failure("boot")
     }
 
     async fn wait_ready(
@@ -413,6 +458,7 @@ impl Hypervisor for FakeHypervisor {
         _timeout: std::time::Duration,
     ) -> Result<GuestIdentity, HypervisorError> {
         self.record("wait_ready");
+        self.check_failure("wait_ready")?;
         Ok(GuestIdentity {
             hostname: Some("argus-fake".into()),
             image_marker: "fake-image".into(),
@@ -426,7 +472,7 @@ impl Hypervisor for FakeHypervisor {
         _source_path: &Path,
     ) -> Result<(), HypervisorError> {
         self.record("transfer_sample");
-        Ok(())
+        self.check_failure("transfer_sample")
     }
 
     async fn launch_sample(
@@ -435,6 +481,7 @@ impl Hypervisor for FakeHypervisor {
         _max_duration: std::time::Duration,
     ) -> Result<SampleLaunch, HypervisorError> {
         self.record("launch_sample");
+        self.check_failure("launch_sample")?;
         Ok(SampleLaunch {
             guest_pid: Some(4242),
             started_at: OffsetDateTime::now_utc(),
@@ -443,7 +490,7 @@ impl Hypervisor for FakeHypervisor {
 
     async fn resume_sample(&self, _vm: &VmHandle) -> Result<(), HypervisorError> {
         self.record("resume_sample");
-        Ok(())
+        self.check_failure("resume_sample")
     }
 
     async fn wait_sample(
@@ -452,6 +499,7 @@ impl Hypervisor for FakeHypervisor {
         _timeout: std::time::Duration,
     ) -> Result<ExecutionReceipt, HypervisorError> {
         self.record("wait_sample");
+        self.check_failure("wait_sample")?;
         Ok(ExecutionReceipt {
             finished_at: OffsetDateTime::now_utc(),
             exit_code: Some(0),
@@ -461,12 +509,17 @@ impl Hypervisor for FakeHypervisor {
 
     async fn collect(&self, _vm: &VmHandle) -> Result<Vec<CollectedArtifact>, HypervisorError> {
         self.record("collect");
-        Ok(Vec::new())
+        self.check_failure("collect")?;
+        Ok(self
+            .artifacts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone())
     }
 
     async fn cleanup(&self, _vm: &VmHandle) -> Result<(), HypervisorError> {
         self.record("cleanup");
-        Ok(())
+        self.check_failure("cleanup")
     }
 }
 

@@ -1,6 +1,6 @@
 use argus_api::{AnalysisResponse, ApiState, router};
 use argus_config::{DEFAULT_PROFILE_LINUX, DEFAULT_PROFILE_WINDOWS};
-use argus_domain::{AnalysisRepository, AnalysisStatus, BlobStore};
+use argus_domain::{AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore};
 use argus_testkit::{MemoryBlobStore, MemoryRepository};
 use axum::Router;
 use axum::body::Body;
@@ -11,6 +11,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use tempfile::TempDir;
+use time::OffsetDateTime;
 use tower::ServiceExt;
 
 const API_KEY: &str = "test-api-key";
@@ -151,6 +152,9 @@ async fn openapi_spec_is_public_and_contains_v1_paths() {
     assert_eq!(spec["info"]["title"], "ARGUS API");
     assert!(spec["paths"]["/api/v1/analyses"].is_object());
     assert!(spec["paths"]["/api/v1/analyses/{id}/cancel"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/report"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/artifacts"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/artifacts/{kind}"].is_object());
     assert!(spec["components"]["securitySchemes"]["bearer_auth"].is_object());
 }
 
@@ -249,6 +253,86 @@ async fn upload_creates_queued_analysis_and_can_be_listed_fetched_and_cancelled(
         .expect("analysis lookup")
         .expect("analysis exists");
     assert!(stored.cancel_requested_at.is_some());
+}
+
+#[tokio::test]
+async fn report_and_artifact_endpoints_serve_persisted_bytes() {
+    let app = test_app(1024);
+    let (status, _, bytes) = send(&app.app, multipart_request("sample.bin", b"sample")).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request(
+            &format!("/api/v1/analyses/{}/report", created.id),
+            Some(API_KEY),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "report_not_found");
+
+    let report_bytes = br#"{"schema_version":"1.0","summary":{"event_count":0}}"#;
+    let report_path = app._dir.path().join("report.json");
+    std::fs::write(&report_path, report_bytes).expect("write report fixture");
+    let stored = app
+        .blobs
+        .put_file(&report_path)
+        .await
+        .expect("store report blob");
+    let artifact = ArtifactRecord {
+        analysis_id: created.id,
+        kind: "report".into(),
+        sha256: stored.sha256,
+        size_bytes: stored.size_bytes,
+        content_type: Some("application/json".into()),
+        truncated: false,
+        created_at: OffsetDateTime::now_utc(),
+    };
+    app.repo
+        .insert_artifact(&artifact)
+        .await
+        .expect("insert artifact");
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request(
+            &format!("/api/v1/analyses/{}/artifacts", created.id),
+            Some(API_KEY),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let manifest: serde_json::Value = parse_json(&bytes);
+    assert_eq!(manifest["items"][0]["kind"], "report");
+    assert_eq!(
+        manifest["items"][0]["size_bytes"].as_u64(),
+        Some(report_bytes.len() as u64)
+    );
+
+    let uri = format!("/api/v1/analyses/{}/report", created.id);
+    let (status, headers, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+    assert_eq!(bytes.as_slice(), report_bytes.as_slice());
+
+    let uri = format!("/api/v1/analyses/{}/artifacts/report", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(bytes.as_slice(), report_bytes.as_slice());
+
+    let uri = format!("/api/v1/analyses/{}/artifacts/bad.kind", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_artifact_kind");
 }
 
 #[tokio::test]

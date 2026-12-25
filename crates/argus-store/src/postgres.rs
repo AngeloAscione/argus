@@ -261,6 +261,16 @@ impl AnalysisRepository for PostgresStore {
         Ok(result.rows_affected() > 0)
     }
 
+    async fn set_image_id(&self, id: AnalysisId, image_id: &str) -> Result<bool, StoreError> {
+        let result = sqlx::query("UPDATE analyses SET image_id = $2 WHERE id = $1")
+            .bind(*id.as_uuid())
+            .bind(image_id)
+            .execute(&self.pool)
+            .await
+            .map_err(map_sqlx)?;
+        Ok(result.rows_affected() > 0)
+    }
+
     async fn request_cancel(
         &self,
         id: AnalysisId,

@@ -11,6 +11,7 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+argus-analysis = { version = "0.1.0", path = "../argus-analysis" }
 argus-domain = { version = "0.1.0", path = "../argus-domain" }
 serde.workspace = true
 thiserror.workspace = true

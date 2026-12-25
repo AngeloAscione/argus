@@ -78,11 +78,15 @@ cargo test --workspace --all-targets
 
 ## Worker lifecycle
 
+- Run `argus-worker` against the configured PostgreSQL/blob store with KVM/QEMU and
+  a readable Golden Image; set `ARGUS_WORKER_ID` to a stable host identity (defaults
+  to the process id). `SIGINT`/`SIGTERM` stop the claim loop gracefully.
 - `argus-worker` claims a job, extends its lease with heartbeats, runs phases with
   per-phase and overall deadlines, and releases/updates the lease at completion.
 - On startup, reconcile leftover QEMU processes, overlays, capture processes,
-  network resources, and run directories. Mark non-recoverable analyses as failed
-  with an explicit error code.
+  network resources, and run directories, then reconcile expired leases; a
+  periodic reaper repeats lease reconciliation while the worker runs. Mark
+  non-recoverable analyses as failed with an explicit error code.
 - If cleanup fails, keep an alert/metric and retry; never hide orphan resources.
 
 ## Backup and recovery

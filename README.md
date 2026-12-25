@@ -32,9 +32,9 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ### In scope
 
-- Analisi dinamica di eseguibili Windows in VM KVM/QEMU.
+- Analisi dinamica di campioni Linux (profilo primario) e Windows (secondario) in VM KVM/QEMU.
 - Host software e servizi in Rust (API, worker, orchestrazione, collector, analisi, report, CLI).
-- Golden Image Windows 10/11 x64 con Sysmon, Frida, QEMU Guest Agent/launcher, hardening e bait files.
+- Golden Image riproducibili: Debian 12 minimal con auditd/QGA/launcher/Frida (primaria) e Windows 10/11 x64 con Sysmon (secondaria).
 - Rete per-run isolata e modalità di egress simulato (DNS/HTTP/HTTPS finti) con cattura completa.
 - Report JSON versionato, NDJSON, PCAP, manifest e STIX 2.1.
 - API REST autenticata, UI web e CLI operativa.
@@ -50,7 +50,7 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ## Stato del progetto
 
-Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3 — Hypervisor e Golden Image**).
+Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4 — Hypervisor, Golden Image e worker reale**).
 
 | Milestone | Contenuto | Stato |
 |---|---|---|
@@ -58,7 +58,7 @@ Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3 — Hypervisor e Gold
 | M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API submit/status/cancel, worker core | Base pronta |
 | M2 | Hypervisor QEMU/KVM con `GuestAdapter` estensibile (Linux/Windows), overlay, QMP/QGA, rete isolata, cleanup, reconciler | Base pronta e verificata su KVM/QEMU locale |
 | M3 | Golden Image: Linux Debian 12 minimal (primaria) + Windows pipeline (secondaria) | Linux: pipeline, build, smoke test ed E2E verificati su host KVM; Windows: pipeline pronta, build su host laboratorio |
-| M4 | Analisi E2E benigna con artefatti e report; worker reale | Pianificato |
+| M4 | Analisi E2E benigna con artefatti e report; worker reale | Operativo: worker QEMU, collector auditd, process tree, report/artifact API; E2E Linux verificato |
 | M5 | Cattura rete e trace Frida dettagliate | Pianificato |
 | M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
 | M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
@@ -85,6 +85,7 @@ flowchart LR
 
 - **Control plane:** `argus-api` valida, salva il campione, accoda e serve stato/report.
 - **Data plane:** `argus-worker` possiede VM, rete, collector e cleanup.
+- **Report:** l'API espone `GET /api/v1/analyses/{id}/report`, `/artifacts` e `/artifacts/{kind}` dopo la finalizzazione.
 - **Fonte di verità:** PostgreSQL; i blob stanno in un object store content-addressed.
 - **Confini:** QEMU/KVM e virtio separano guest e host; QMP/QGA/launcher sono canali controllati; ogni run ha rete e overlay dedicati.
 

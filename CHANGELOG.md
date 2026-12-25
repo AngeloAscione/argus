@@ -89,6 +89,31 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 - `docs/adr/0008-guest-adapters.md`, updated architecture and guest-image
   documentation for Linux primary / Windows secondary profiles.
 
+### Added (M4)
+
+- `argus-worker`: real `SandboxJobHandler` with provision/boot/ready/transfer/
+  launch/resume/wait/collect/analyze/report phases, cancel checks between phases,
+  guaranteed VM cleanup, image identity persistence, bounded sample staging, and
+  artifact/report persistence. Added executable `argus-worker` with config,
+  startup orphan/lease reconciliation, periodic lease reaper, and graceful
+  `SIGINT`/`SIGTERM` shutdown.
+- `argus-collectors`: bounded Linux auditd log parser with quoted-field support,
+  malformed-line skipping, and explicit byte/record truncation flags.
+- `argus-analysis`: normalized `BehaviorEvent` and `ProcessNode` models plus
+  Linux auditd event normalization and `execve` process-tree reconstruction with
+  bounded input.
+- `argus-report`: `Report.process_tree`, `build_report` from analysis output,
+  process-count validation, and artifact manifest generation.
+- `argus-domain`/`argus-store`: `AnalysisRepository::set_image_id`, PostgreSQL
+  implementation, and test coverage.
+- `argus-api`: authenticated report and artifact endpoints
+  (`/analyses/{id}/report`, `/artifacts`, `/artifacts/{kind}`) with artifact
+  content types and OpenAPI schemas.
+- Worker tests for full fake-backed lifecycle, phase-failure cleanup, early
+  cancellation; API report/artifact tests; optional full-stack Linux E2E test
+  (`ARGUS_TEST_LINUX_IMAGE`) covering upload via API, QEMU worker execution,
+  process tree, PCAP/audit log retrieval, report validation, and run cleanup.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

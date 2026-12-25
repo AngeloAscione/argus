@@ -4,11 +4,11 @@
 //! analyses, and exposes status/cancel endpoints. It never invokes QEMU directly.
 
 use argus_domain::{
-    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, BlobStore, SampleRecord,
-    SampleSha256, StoreError,
+    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore,
+    SampleRecord, SampleSha256, StoreError,
 };
 use axum::extract::{DefaultBodyLimit, Multipart, Path, Query, State};
-use axum::http::header::{AUTHORIZATION, LOCATION};
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
 use axum::http::{HeaderValue, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -74,6 +74,12 @@ pub fn router(state: ApiState) -> Router {
         .route("/analyses", get(list_analyses).post(create_analysis))
         .route("/analyses/{id}", get(get_analysis))
         .route("/analyses/{id}/cancel", post(cancel_analysis))
+        .route("/analyses/{id}/report", get(get_report))
+        .route("/analyses/{id}/artifacts", get(list_analysis_artifacts))
+        .route(
+            "/analyses/{id}/artifacts/{kind}",
+            get(get_analysis_artifact),
+        )
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             require_api_key,
@@ -456,6 +462,133 @@ async fn cancel_analysis(
     Ok((StatusCode::ACCEPTED, Json(AnalysisResponse::from(updated))).into_response())
 }
 
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/report",
+    params(("id" = String, Path, description = "Analysis UUIDv7")),
+    responses(
+        (status = 200, description = "Bounded report JSON", body = String, content_type = "application/json"),
+        (status = 400, description = "Invalid id", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or report not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn get_report(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    let artifact = find_artifact(&state, id, "report").await?.ok_or_else(|| {
+        ApiError::not_found("report_not_found", "analysis report is not available")
+    })?;
+    artifact_response(&state, &artifact).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/artifacts",
+    params(("id" = String, Path, description = "Analysis UUIDv7")),
+    responses(
+        (status = 200, description = "Artifact manifest", body = ArtifactListResponse),
+        (status = 400, description = "Invalid id", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn list_analysis_artifacts(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+) -> Result<Json<ArtifactListResponse>, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    ensure_analysis_exists(&state, id).await?;
+    let artifacts = state.repository.list_artifacts(id).await?;
+    Ok(Json(ArtifactListResponse {
+        items: artifacts.into_iter().map(ArtifactResponse::from).collect(),
+    }))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/artifacts/{kind}",
+    params(
+        ("id" = String, Path, description = "Analysis UUIDv7"),
+        ("kind" = String, Path, description = "Artifact kind")
+    ),
+    responses(
+        (status = 200, description = "Artifact bytes", body = Vec<u8>),
+        (status = 400, description = "Invalid id or artifact kind", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or artifact not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn get_analysis_artifact(
+    State(state): State<ApiState>,
+    Path((raw_id, kind)): Path<(String, String)>,
+) -> Result<Response, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    validate_artifact_kind(&kind)?;
+    let artifact = find_artifact(&state, id, &kind)
+        .await?
+        .ok_or_else(|| ApiError::not_found("artifact_not_found", "artifact does not exist"))?;
+    artifact_response(&state, &artifact).await
+}
+
+async fn ensure_analysis_exists(state: &ApiState, id: AnalysisId) -> Result<(), ApiError> {
+    if state.repository.get_analysis(id).await?.is_none() {
+        return Err(ApiError::not_found(
+            "analysis_not_found",
+            "analysis does not exist",
+        ));
+    }
+    Ok(())
+}
+
+async fn find_artifact(
+    state: &ApiState,
+    id: AnalysisId,
+    kind: &str,
+) -> Result<Option<ArtifactRecord>, ApiError> {
+    ensure_analysis_exists(state, id).await?;
+    let artifacts = state.repository.list_artifacts(id).await?;
+    Ok(artifacts.into_iter().find(|artifact| artifact.kind == kind))
+}
+
+async fn artifact_response(
+    state: &ApiState,
+    artifact: &ArtifactRecord,
+) -> Result<Response, ApiError> {
+    let bytes = state.blobs.read_bytes(&artifact.sha256).await?;
+    let mut response = bytes.into_response();
+    let content_type = artifact
+        .content_type
+        .as_deref()
+        .and_then(|value| HeaderValue::from_str(value).ok())
+        .unwrap_or_else(|| HeaderValue::from_static("application/octet-stream"));
+    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    Ok(response)
+}
+
+fn validate_artifact_kind(kind: &str) -> Result<(), ApiError> {
+    let valid = !kind.is_empty()
+        && kind.len() <= 64
+        && kind
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'_' || byte == b'-');
+    if !valid {
+        return Err(ApiError::bad_request(
+            "invalid_artifact_kind",
+            "artifact kind is not valid",
+        ));
+    }
+    Ok(())
+}
+
 fn parse_analysis_id(raw: &str) -> Result<AnalysisId, ApiError> {
     AnalysisId::from_str(raw)
         .map_err(|_| ApiError::bad_request("invalid_id", "analysis id is not valid"))
@@ -560,6 +693,44 @@ impl From<Analysis> for AnalysisResponse {
 struct AnalysisListResponse {
     items: Vec<AnalysisResponse>,
     next_cursor: Option<String>,
+}
+
+/// API representation of an immutable analysis artifact.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct ArtifactResponse {
+    /// Artifact kind.
+    pub kind: String,
+    /// SHA-256 of artifact bytes.
+    #[schema(value_type = String)]
+    pub sha256: SampleSha256,
+    /// Artifact size in bytes.
+    pub size_bytes: u64,
+    /// Content type, if known.
+    pub content_type: Option<String>,
+    /// True if the collector truncated the artifact.
+    pub truncated: bool,
+    /// Creation timestamp in UTC.
+    #[serde(with = "rfc3339")]
+    #[schema(value_type = String)]
+    pub created_at: OffsetDateTime,
+}
+
+impl From<ArtifactRecord> for ArtifactResponse {
+    fn from(artifact: ArtifactRecord) -> Self {
+        Self {
+            kind: artifact.kind,
+            sha256: artifact.sha256,
+            size_bytes: artifact.size_bytes,
+            content_type: artifact.content_type,
+            truncated: artifact.truncated,
+            created_at: artifact.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct ArtifactListResponse {
+    items: Vec<ArtifactResponse>,
 }
 
 /// RFC 9457-style API error.
@@ -696,12 +867,17 @@ impl Modify for SecurityAddon {
         list_analyses,
         get_analysis,
         cancel_analysis,
+        get_report,
+        list_analysis_artifacts,
+        get_analysis_artifact,
         healthz,
         readyz
     ),
     components(schemas(
         AnalysisResponse,
         AnalysisListResponse,
+        ArtifactResponse,
+        ArtifactListResponse,
         ProblemDetails,
         HealthResponse,
         ReadyResponse
