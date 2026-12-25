@@ -3,7 +3,7 @@ use argus_domain::{
     SampleRecord, SampleSha256,
 };
 use argus_orchestrator::{JobContext, JobHandler, JobOutcome};
-use argus_report::Report;
+use argus_report::{Report, StixBundle, validate_stix_bundle};
 use argus_testkit::{FakeHypervisor, MemoryBlobStore, MemoryRepository};
 use argus_worker::{SandboxJobHandler, SandboxSettings, Worker, WorkerSettings};
 use std::collections::BTreeMap;
@@ -159,7 +159,14 @@ async fn sandbox_handler_completes_and_persists_events_tree_artifacts_and_report
         .collect::<Vec<_>>();
     assert_eq!(
         kinds,
-        ["audit_log", "events", "pcap", "process_tree", "report"]
+        [
+            "audit_log",
+            "events",
+            "pcap",
+            "process_tree",
+            "report",
+            "stix"
+        ]
     );
 
     let report_record = records
@@ -182,9 +189,14 @@ async fn sandbox_handler_completes_and_persists_events_tree_artifacts_and_report
     assert_eq!(report.analysis.image_id.as_deref(), Some("fake-image"));
     assert_eq!(report.summary.event_count, 1);
     assert_eq!(report.summary.process_count, 1);
-    assert_eq!(report.summary.ioc_count, 1);
+    assert_eq!(report.summary.ioc_count, 2);
+    assert!(report.iocs.iter().any(|ioc| ioc.value == "/usr/bin/dash"));
     assert_eq!(report.process_tree.len(), 1);
     assert_eq!(report.process_tree[0].pid, 20);
+    assert_eq!(
+        report.process_tree[0].process_guid,
+        "linux:20:1700000000123000000"
+    );
     assert_eq!(report.process_tree[0].ppid, Some(10));
     assert_eq!(report.process_tree[0].name, "sh");
     assert_eq!(report.provenance.config_hash, "0".repeat(64));
@@ -199,6 +211,27 @@ async fn sandbox_handler_completes_and_persists_events_tree_artifacts_and_report
             .artifacts
             .iter()
             .any(|artifact| artifact.kind == "process_tree")
+    );
+
+    let stix_record = records
+        .iter()
+        .find(|record| record.kind == "stix")
+        .expect("stix artifact");
+    assert_eq!(
+        stix_record.content_type.as_deref(),
+        Some("application/stix+json;version=2.1")
+    );
+    let stix_bytes = blobs
+        .read_bytes(&stix_record.sha256)
+        .await
+        .expect("stix bytes");
+    let stix: StixBundle = serde_json::from_slice(&stix_bytes).expect("parse stix");
+    validate_stix_bundle(&stix).expect("valid stix bundle");
+    assert!(
+        report
+            .artifacts
+            .iter()
+            .any(|artifact| artifact.kind == "stix")
     );
 
     let events = records

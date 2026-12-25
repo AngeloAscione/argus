@@ -60,7 +60,7 @@ Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4/M5 — Hypervisor,
 | M3 | Golden Image: Linux Debian 12 minimal (primaria) + Windows pipeline (secondaria) | Linux: pipeline, build, smoke test ed E2E verificati su host KVM; Windows: pipeline pronta, build su host laboratorio |
 | M4 | Analisi E2E benigna con artefatti e report; worker reale | Operativo: worker QEMU, collector auditd, process tree, report/artifact API; E2E Linux verificato |
 | M5 | Cattura rete e trace Frida dettagliate | Operativo: `network_mode=simulated` loopback, parser PCAP bounded, Frida trace dettagliata con limiti; E2E Linux verificato |
-| M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
+| M6 | Correlazione, regole, IOC, ATT&CK, STIX | Operativo su eventi Linux normalizzati: correlazione PID/ProcessGuid sintetico, regole TOML versionate, IOC bounded, finding ATT&CK, bundle STIX 2.1 validato contro schema OASIS e API `/events`, `/api-calls`, `/network`, `/stix` paginata; E2E Linux verificato |
 | M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
 
 La roadmap completa e le invarianti di sicurezza sono in [`AGENTS.md`](AGENTS.md). Le decisioni architetturali sono in [`docs/adr/`](docs/adr/).
@@ -195,11 +195,18 @@ Endpoint M1:
 - `GET /api/v1/analyses?limit=&cursor=&status=` — lista paginata a cursore.
 - `GET /api/v1/analyses/{id}` — stato dell'analisi.
 - `POST /api/v1/analyses/{id}/cancel` — richiesta di cancellazione.
+- `GET /api/v1/analyses/{id}/report` — report JSON limitato.
+- `GET /api/v1/analyses/{id}/events?limit=&cursor=` — eventi normalizzati paginati.
+- `GET /api/v1/analyses/{id}/api-calls` — chiamate Frida paginate.
+- `GET /api/v1/analyses/{id}/network` — riepilogo rete.
+- `GET /api/v1/analyses/{id}/stix` — bundle STIX 2.1.
+- `GET /api/v1/analyses/{id}/artifacts` — manifest artefatti.
+- `GET /api/v1/analyses/{id}/artifacts/{kind}` — download artefatto.
 - `GET /api/v1/openapi.json` — specifica OpenAPI 3.1 generata (pubblica).
 - `GET /healthz`, `GET /readyz` — health/readiness non autenticati.
 - Tutte le route `/api/v1/*` richiedono `Authorization: Bearer <ARGUS_API_KEY>` (eccetto `openapi.json`).
 
-- `argus-worker` fornisce il core di claim/lease/heartbeat/reconciliazione ed è coperto da test con `FakeJobHandler`; il wiring del worker con il backend QEMU/KVM arriva in M4. `argus-hypervisor` implementa il backend QEMU/KVM (M2) ed è testato con QMP/QGA mock e un boot reale di VM dummy su KVM. `argus-collectors`, `argus-analysis`, `argus-report` (STIX) e `web/` restano da implementare secondo la roadmap.
+- `argus-worker` include il binario reale e `SandboxJobHandler` (QEMU/KVM, Frida spawn-before-resume, raccolta artefatti, cleanup); `argus-hypervisor` implementa il backend QEMU/KVM con adapter Linux/Windows; `argus-collectors` copre auditd, PCAP e Frida; `argus-analysis` produce eventi normalizzati, process tree, IOC e finding da regole versionate; `argus-report` genera report e bundle STIX 2.1; `web/` e l'autenticazione avanzata restano in M7.
 
 ### Golden Image (M3)
 

@@ -11,6 +11,12 @@ use thiserror::Error;
 use time::OffsetDateTime;
 use time::serde::rfc3339;
 
+mod stix;
+#[cfg(test)]
+mod stix_schema_assets;
+pub use argus_analysis::{Finding, Severity};
+pub use stix::*;
+
 /// Current report schema version (SemVer major.minor).
 pub const REPORT_SCHEMA_VERSION: &str = "1.0";
 
@@ -31,6 +37,10 @@ pub enum ReportError {
         /// Value derived from the collection.
         expected: usize,
     },
+
+    /// A finding violates the report/finding contract.
+    #[error("invalid finding: {0}")]
+    InvalidFinding(String),
 }
 
 /// Top-level analysis report.
@@ -129,42 +139,6 @@ pub struct Ioc {
     pub confidence: u8,
 }
 
-/// Severity assigned by a detection rule.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Severity {
-    /// Informational observation.
-    Info,
-    /// Low severity.
-    Low,
-    /// Medium severity.
-    Medium,
-    /// High severity.
-    High,
-    /// Critical severity.
-    Critical,
-}
-
-/// A rule-based finding backed by evidence references.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Finding {
-    /// Stable rule identifier.
-    pub rule_id: String,
-    /// Rule version.
-    pub rule_version: u32,
-    /// Human-readable title.
-    pub title: String,
-    /// Rule severity.
-    pub severity: Severity,
-    /// Confidence in the range 0..=100.
-    pub confidence: u8,
-    /// MITRE ATT&CK technique identifiers.
-    pub attack_techniques: Vec<String>,
-    /// References to supporting events or artifacts.
-    pub evidence: Vec<String>,
-}
-
 /// Reference to an immutable artifact produced by an analysis.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -221,6 +195,41 @@ impl Report {
                 expected: self.process_tree.len(),
             });
         }
+        for finding in &self.findings {
+            if finding.rule_id.trim().is_empty() {
+                return Err(ReportError::InvalidFinding(
+                    "rule_id must not be empty".into(),
+                ));
+            }
+            if finding.rule_version == 0 {
+                return Err(ReportError::InvalidFinding(format!(
+                    "finding {} has version 0",
+                    finding.rule_id
+                )));
+            }
+            if finding.confidence > 100 {
+                return Err(ReportError::InvalidFinding(format!(
+                    "finding {} confidence exceeds 100",
+                    finding.rule_id
+                )));
+            }
+            if finding.evidence.is_empty() {
+                return Err(ReportError::InvalidFinding(format!(
+                    "finding {} has no evidence",
+                    finding.rule_id
+                )));
+            }
+            if finding
+                .attack_techniques
+                .iter()
+                .any(|technique| !technique.starts_with('T'))
+            {
+                return Err(ReportError::InvalidFinding(format!(
+                    "finding {} has an invalid ATT&CK technique",
+                    finding.rule_id
+                )));
+            }
+        }
         Ok(())
     }
 }
@@ -271,13 +280,14 @@ pub fn build_report(input: ReportInput<'_>) -> Report {
         }
     }
 
+    let findings = input.output.findings.clone();
     let truncated = input.output.truncated || input.artifacts.iter().any(|item| item.truncated);
     let summary = ReportSummary {
         event_count: input.output.events.len() as u64,
         api_call_count: input.output.api_call_count,
         process_count: input.output.process_tree.len() as u64,
         ioc_count: iocs.len(),
-        finding_count: 0,
+        finding_count: findings.len(),
         truncated,
     };
     Report {
@@ -293,7 +303,7 @@ pub fn build_report(input: ReportInput<'_>) -> Report {
         },
         summary,
         iocs,
-        findings: Vec::new(),
+        findings,
         process_tree: input.output.process_tree.clone(),
         artifacts: input.artifacts,
         provenance: Provenance {
@@ -402,6 +412,7 @@ mod tests {
         let output = AnalysisOutput {
             events: Vec::new(),
             process_tree: vec![ProcessNode {
+                process_guid: "linux:20:1".into(),
                 pid: 20,
                 ppid: Some(10),
                 name: "sh".into(),
@@ -416,6 +427,8 @@ mod tests {
                 source: "sample".into(),
                 confidence: 100,
             }],
+            findings: Vec::new(),
+            ruleset_version: "test".into(),
             api_call_count: 0,
             network: Default::default(),
             truncated: false,

@@ -1,0 +1,76 @@
+# Versioned, deterministic detection rules for ARGUS Linux analyses.
+# Rules only raise observations/findings; raw events and IOCs stay separate.
+schema_version = 1
+ruleset_version = "2026.12-m6"
+
+[[rule]]
+id = "ARGUS-NET-001"
+version = 1
+title = "HTTP request observed"
+severity = "low"
+confidence = 60
+attack_techniques = ["T1071.001"]
+max_evidence = 25
+[rule.match]
+source = "network"
+category = "http"
+
+[[rule]]
+id = "ARGUS-NET-002"
+version = 1
+title = "DNS query observed"
+severity = "info"
+confidence = 40
+attack_techniques = ["T1071.004"]
+max_evidence = 25
+[rule.match]
+source = "network"
+category = "dns"
+
+[[rule]]
+id = "ARGUS-NET-003"
+version = 1
+title = "TLS ClientHello observed"
+severity = "info"
+confidence = 40
+attack_techniques = ["T1573"]
+max_evidence = 25
+[rule.match]
+source = "network"
+category = "tls"
+
+[[rule]]
+id = "ARGUS-FRIDA-001"
+version = 1
+title = "Instrumented API call observed"
+severity = "info"
+confidence = 30
+attack_techniques = ["T1106"]
+max_evidence = 50
+[rule.match]
+source = "frida"
+category = "api"
+
+[[rule]]
+id = "ARGUS-PROC-001"
+version = 1
+title = "Process execution from user home"
+severity = "low"
+confidence = 50
+attack_techniques = ["T1204.002"]
+max_evidence = 25
+[rule.match]
+category = "process"
+exe_contains = "/home/"
+
+[[rule]]
+id = "ARGUS-PROC-002"
+version = 1
+title = "Process execution from temporary directory"
+severity = "low"
+confidence = 50
+attack_techniques = ["T1204.002"]
+max_evidence = 25
+[rule.match]
+category = "process"
+exe_contains = "/tmp/"

@@ -75,6 +75,10 @@ pub fn router(state: ApiState) -> Router {
         .route("/analyses/{id}", get(get_analysis))
         .route("/analyses/{id}/cancel", post(cancel_analysis))
         .route("/analyses/{id}/report", get(get_report))
+        .route("/analyses/{id}/events", get(list_events))
+        .route("/analyses/{id}/api-calls", get(list_api_calls))
+        .route("/analyses/{id}/network", get(get_network))
+        .route("/analyses/{id}/stix", get(get_stix))
         .route("/analyses/{id}/artifacts", get(list_analysis_artifacts))
         .route(
             "/analyses/{id}/artifacts/{kind}",
@@ -502,6 +506,111 @@ async fn get_report(
 
 #[utoipa::path(
     get,
+    path = "/api/v1/analyses/{id}/events",
+    params(
+        ("id" = String, Path, description = "Analysis UUIDv7"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1..=200"),
+        ("cursor" = Option<String>, Query, description = "Event id cursor from previous page")
+    ),
+    responses(
+        (status = 200, description = "Paginated normalized events", body = EventPageResponse),
+        (status = 400, description = "Invalid id or cursor", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or events artifact not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn list_events(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Json<EventPageResponse>, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    let events = load_events(&state, id).await?;
+    Ok(Json(paginate_events(events, &query, None)?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/api-calls",
+    params(
+        ("id" = String, Path, description = "Analysis UUIDv7"),
+        ("limit" = Option<u32>, Query, description = "Page size, 1..=200"),
+        ("cursor" = Option<String>, Query, description = "Event id cursor from previous page")
+    ),
+    responses(
+        (status = 200, description = "Paginated Frida API events", body = EventPageResponse),
+        (status = 400, description = "Invalid id or cursor", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or events artifact not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn list_api_calls(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+    Query(query): Query<EventsQuery>,
+) -> Result<Json<EventPageResponse>, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    let events = load_events(&state, id).await?;
+    Ok(Json(paginate_events(events, &query, Some("frida"))?))
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/network",
+    params(("id" = String, Path, description = "Analysis UUIDv7")),
+    responses(
+        (status = 200, description = "Parsed network summary", body = Object, content_type = "application/json"),
+        (status = 400, description = "Invalid id", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or network artifact not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn get_network(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    let artifact = find_artifact(&state, id, "network").await?.ok_or_else(|| {
+        ApiError::not_found(
+            "network_not_found",
+            "analysis network summary is not available",
+        )
+    })?;
+    artifact_response(&state, &artifact).await
+}
+
+#[utoipa::path(
+    get,
+    path = "/api/v1/analyses/{id}/stix",
+    params(("id" = String, Path, description = "Analysis UUIDv7")),
+    responses(
+        (status = 200, description = "STIX 2.1 bundle", body = Object, content_type = "application/stix+json;version=2.1"),
+        (status = 400, description = "Invalid id", body = ProblemDetails),
+        (status = 401, description = "Missing or invalid API key", body = ProblemDetails),
+        (status = 404, description = "Analysis or STIX artifact not found", body = ProblemDetails)
+    ),
+    security(("bearer_auth" = [])),
+    tag = "analyses"
+)]
+async fn get_stix(
+    State(state): State<ApiState>,
+    Path(raw_id): Path<String>,
+) -> Result<Response, ApiError> {
+    let id = parse_analysis_id(&raw_id)?;
+    let artifact = find_artifact(&state, id, "stix").await?.ok_or_else(|| {
+        ApiError::not_found("stix_not_found", "analysis STIX bundle is not available")
+    })?;
+    artifact_response(&state, &artifact).await
+}
+
+#[utoipa::path(
+    get,
     path = "/api/v1/analyses/{id}/artifacts",
     params(("id" = String, Path, description = "Analysis UUIDv7")),
     responses(
@@ -551,6 +660,73 @@ async fn get_analysis_artifact(
         .await?
         .ok_or_else(|| ApiError::not_found("artifact_not_found", "artifact does not exist"))?;
     artifact_response(&state, &artifact).await
+}
+
+const MAX_EVENTS_ARTIFACT_BYTES: u64 = 64 * 1024 * 1024;
+
+async fn load_events(state: &ApiState, id: AnalysisId) -> Result<Vec<serde_json::Value>, ApiError> {
+    let artifact = find_artifact(state, id, "events").await?.ok_or_else(|| {
+        ApiError::not_found("events_not_found", "analysis events are not available")
+    })?;
+    if artifact.size_bytes > MAX_EVENTS_ARTIFACT_BYTES {
+        return Err(ApiError::internal("events artifact exceeds API limit"));
+    }
+    let bytes = state.blobs.read_bytes(&artifact.sha256).await?;
+    let mut events = Vec::new();
+    for line in String::from_utf8_lossy(&bytes).lines() {
+        let line = line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let value: serde_json::Value = serde_json::from_str(line)
+            .map_err(|_| ApiError::internal("events artifact is malformed"))?;
+        events.push(value);
+    }
+    Ok(events)
+}
+
+fn paginate_events(
+    events: Vec<serde_json::Value>,
+    query: &EventsQuery,
+    default_source: Option<&str>,
+) -> Result<EventPageResponse, ApiError> {
+    let source = query.source.as_deref().or(default_source);
+    let events: Vec<_> = events
+        .into_iter()
+        .filter(|event| {
+            source.is_none_or(|source| {
+                event.get("source").and_then(serde_json::Value::as_str) == Some(source)
+            })
+        })
+        .filter(|event| {
+            query.category.as_deref().is_none_or(|category| {
+                event.get("category").and_then(serde_json::Value::as_str) == Some(category)
+            })
+        })
+        .collect();
+    let start = match query.cursor.as_deref() {
+        Some(cursor) => events
+            .iter()
+            .position(|event| event.get("id").and_then(serde_json::Value::as_str) == Some(cursor))
+            .map(|index| index + 1)
+            .ok_or_else(|| {
+                ApiError::bad_request("invalid_cursor", "cursor does not match an event")
+            })?,
+        None => 0,
+    };
+    let limit = usize::try_from(query.limit.unwrap_or(50).clamp(1, 200)).unwrap_or(200);
+    let end = start.saturating_add(limit).min(events.len());
+    let items: Vec<_> = events[start..end].to_vec();
+    let next_cursor = if end < events.len() {
+        items
+            .last()
+            .and_then(|item| item.get("id"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    } else {
+        None
+    };
+    Ok(EventPageResponse { items, next_cursor })
 }
 
 async fn ensure_analysis_exists(state: &ApiState, id: AnalysisId) -> Result<(), ApiError> {
@@ -644,6 +820,24 @@ struct ListQuery {
     limit: Option<u32>,
     cursor: Option<String>,
     status: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct EventsQuery {
+    limit: Option<u32>,
+    cursor: Option<String>,
+    source: Option<String>,
+    category: Option<String>,
+}
+
+/// Paginated normalized event response.
+#[derive(Debug, Serialize, ToSchema)]
+pub struct EventPageResponse {
+    /// Event objects in stored order.
+    #[schema(value_type = Vec<Object>)]
+    pub items: Vec<serde_json::Value>,
+    /// Cursor for the next page, when available.
+    pub next_cursor: Option<String>,
 }
 
 /// API representation of an analysis.
@@ -882,6 +1076,10 @@ impl Modify for SecurityAddon {
         get_analysis,
         cancel_analysis,
         get_report,
+        list_events,
+        list_api_calls,
+        get_network,
+        get_stix,
         list_analysis_artifacts,
         get_analysis_artifact,
         healthz,
@@ -892,6 +1090,7 @@ impl Modify for SecurityAddon {
         AnalysisListResponse,
         ArtifactResponse,
         ArtifactListResponse,
+        EventPageResponse,
         ProblemDetails,
         HealthResponse,
         ReadyResponse

@@ -665,3 +665,12 @@ the guest lock copy and host lock are the same bytes.
   `-machine q35,accel=kvm -cpu host`, `restrict=on`, hostfwd to `27042`,
   virtio-serial QGA; the image expects exactly that (one virtio-net-pci NIC,
   no second NIC, no host share).
+
+### Nota Frida: descrittori bassi del sample
+
+Frida usa descrittori di controllo nel processo tracciato. Un sample che esegue
+`exec 3<>/dev/...` o `dup2` su fd bassi può chiudere il canale dell'agente e
+interrompere la trace; l'E2E ARGUS usa per questo fd alti (`19/20/21`). è un
+limite noto da tenere presente quando si analizzano sample che manipolano
+descrittori bassi.
+

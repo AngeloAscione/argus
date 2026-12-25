@@ -170,6 +170,10 @@ async fn openapi_spec_is_public_and_contains_v1_paths() {
     assert!(spec["paths"]["/api/v1/analyses"].is_object());
     assert!(spec["paths"]["/api/v1/analyses/{id}/cancel"].is_object());
     assert!(spec["paths"]["/api/v1/analyses/{id}/report"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/events"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/api-calls"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/network"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/stix"].is_object());
     assert!(spec["paths"]["/api/v1/analyses/{id}/artifacts"].is_object());
     assert!(spec["paths"]["/api/v1/analyses/{id}/artifacts/{kind}"].is_object());
     assert!(spec["components"]["securitySchemes"]["bearer_auth"].is_object());
@@ -451,4 +455,128 @@ async fn invalid_ids_and_filters_return_problem_details() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let problem: serde_json::Value = parse_json(&bytes);
     assert_eq!(problem["code"], "invalid_status");
+}
+
+#[tokio::test]
+async fn events_are_paginated_and_network_stix_endpoints_serve_artifacts() {
+    let app = test_app(1024);
+    let (status, _, bytes) = send(&app.app, multipart_request("sample.bin", b"sample")).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+
+    let events_path = app._dir.path().join("events.ndjson");
+    let events_bytes = concat!(
+        r#"{"id":"e1","source":"network","category":"http"}"#,
+        "\n",
+        r#"{"id":"e2","source":"network","category":"dns"}"#,
+        "\n",
+        r#"{"id":"e3","source":"frida","category":"api"}"#,
+        "\n"
+    );
+    std::fs::write(&events_path, events_bytes).expect("write events");
+    let stored = app
+        .blobs
+        .put_file(&events_path)
+        .await
+        .expect("store events");
+    app.repo
+        .insert_artifact(&ArtifactRecord {
+            analysis_id: created.id,
+            kind: "events".into(),
+            sha256: stored.sha256,
+            size_bytes: stored.size_bytes,
+            content_type: Some("application/x-ndjson".into()),
+            truncated: false,
+            created_at: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("insert events");
+
+    let uri = format!("/api/v1/analyses/{}/events?limit=2", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = parse_json(&bytes);
+    assert_eq!(page["items"].as_array().expect("items").len(), 2);
+    assert_eq!(page["items"][0]["id"], "e1");
+    assert_eq!(page["items"][1]["id"], "e2");
+    assert_eq!(page["next_cursor"], "e2");
+
+    let uri = format!("/api/v1/analyses/{}/events?limit=2&cursor=e2", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = parse_json(&bytes);
+    assert_eq!(page["items"].as_array().expect("items").len(), 1);
+    assert_eq!(page["items"][0]["id"], "e3");
+    assert!(page["next_cursor"].is_null());
+
+    let uri = format!("/api/v1/analyses/{}/events?cursor=missing", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_cursor");
+
+    let uri = format!("/api/v1/analyses/{}/api-calls", created.id);
+    let (status, _, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = parse_json(&bytes);
+    assert_eq!(page["items"].as_array().expect("items").len(), 1);
+    assert_eq!(page["items"][0]["id"], "e3");
+
+    let network_path = app._dir.path().join("network.json");
+    let network_bytes = br#"{"truncated":false,"dns":[],"http":[],"tls":[],"flows":[]}"#;
+    std::fs::write(&network_path, network_bytes).expect("write network");
+    let stored = app
+        .blobs
+        .put_file(&network_path)
+        .await
+        .expect("store network");
+    app.repo
+        .insert_artifact(&ArtifactRecord {
+            analysis_id: created.id,
+            kind: "network".into(),
+            sha256: stored.sha256,
+            size_bytes: stored.size_bytes,
+            content_type: Some("application/json".into()),
+            truncated: false,
+            created_at: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("insert network");
+    let uri = format!("/api/v1/analyses/{}/network", created.id);
+    let (status, headers, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+    assert_eq!(bytes.as_slice(), network_bytes.as_slice());
+
+    let stix_path = app._dir.path().join("stix.json");
+    let stix_bytes = br#"{"type":"bundle","id":"bundle--x","objects":[]}"#;
+    std::fs::write(&stix_path, stix_bytes).expect("write stix");
+    let stored = app.blobs.put_file(&stix_path).await.expect("store stix");
+    app.repo
+        .insert_artifact(&ArtifactRecord {
+            analysis_id: created.id,
+            kind: "stix".into(),
+            sha256: stored.sha256,
+            size_bytes: stored.size_bytes,
+            content_type: Some("application/stix+json;version=2.1".into()),
+            truncated: false,
+            created_at: OffsetDateTime::now_utc(),
+        })
+        .await
+        .expect("insert stix");
+    let uri = format!("/api/v1/analyses/{}/stix", created.id);
+    let (status, headers, bytes) = send(&app.app, get_request(&uri, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/stix+json;version=2.1")
+    );
+    assert_eq!(bytes.as_slice(), stix_bytes.as_slice());
 }

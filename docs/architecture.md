@@ -183,3 +183,18 @@ snaplen cap, and is always terminated by a cleanup guard.
 
 See [`adr/`](adr/) for proposed decisions on direct QEMU, DB queue, frontend
 toolchain, network modes, guest agent, bounded report, and STIX modeling.
+
+### M6 — Analisi, regole e STIX
+
+- `argus-analysis` assegna ProcessGuid sintetici Linux (`linux:<pid>:<exec-ts>`)
+  e correla figli/eventi; normalizza anche `frida_trace` in eventi `source=frida`.
+- IOC bounded con deduplica per `(kind,value)` e merge di fonti/confidenza.
+- Regole pure in TOML versionato (`crates/argus-analysis/rules/linux-default.toml`);
+  ogni finding espone `rule_id`, versione, severità, confidenza, tecniche ATT&CK
+  ed evidenze puntuali.
+- `argus-report` genera un bundle STIX 2.1 tipizzato con ID deterministici,
+  indicatori solo sopra soglia di confidenza, SCO di rete separati e
+  relazioni `indicates`/`communicates-with`/`uses`; gli schemi OASIS sono
+  vendored e il bundle viene validato offline contro lo schema ufficiale nei
+  test.
+- API: `/events` e `/api-calls` paginati a cursore, `/network` e `/stix`.

@@ -150,6 +150,33 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
   E2E now generates DNS/HTTP/TLS traffic without Internet, verifies parsed
   network records, Frida trace/summary artifacts, API retrieval, and cleanup.
 
+### Added (M6)
+
+- `argus-analysis`: synthetic Linux ProcessGuid correlation across auditd exec
+  events and child syscalls; `frida_trace` NDJSON normalization into bounded
+  API behavior events; bounded IOC extraction (sample hash, network domains,
+  IPv4, URLs, file paths, URLs/IPs from arguments) with type/value
+  deduplication and source/confidence merge.
+- Versioned ruleset `crates/argus-analysis/rules/linux-default.toml` with pure
+  deterministic matching, evidence caps, ATT&CK technique validation, and
+  findings (`rule_id`, version, severity, confidence, evidence). Rules cover
+  HTTP/DNS/TLS, Frida API calls, and execution from `/home` or `/tmp`.
+- `argus-report`: findings populated from rule output and validated; typed STIX
+  2.1 model and deterministic ID builder (identity, malware, file SCO,
+  indicators for IOCs at >=70 confidence, observed network SCOs with
+  `communicates-with`, ATT&CK attack-patterns with `uses`, `indicates`
+  relationships); vendored OASIS STIX 2.1 JSON schemas with offline
+  `jsonschema` golden validation test; STIX timestamps formatted with milliseconds as required by the official schema.
+- `argus-api`: cursor-paginated `GET /analyses/{id}/events` and
+  `/api-calls`, `GET /analyses/{id}/network`, `GET /analyses/{id}/stix`, and
+  OpenAPI schemas; worker persists `stix` artifact (`application/stix+json;version=2.1`)
+  and includes it in the report artifact manifest.
+- M5 closeout: refreshed README worker/collector status and documented the
+  Frida low-fd interference caveat in `guest/linux/README.md`.
+- Tests: analysis correlation/IOC/rule/Frida-trace tests, STIX typed/dedup and
+  official schema validation, API pagination/artifact tests, worker artifact
+  manifest/STIX validation, Linux E2E findings/IOC/STIX/events assertions.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

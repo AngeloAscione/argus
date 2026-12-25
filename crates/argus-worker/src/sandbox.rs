@@ -14,7 +14,9 @@ use argus_domain::{
     HypervisorError, SampleSha256, VmHandle,
 };
 use argus_orchestrator::{JobContext, JobHandler, JobOutcome, OrchestratorError};
-use argus_report::{Artifact, ReportInput, build_report};
+use argus_report::{
+    Artifact, ReportInput, STIX_SPEC_VERSION, build_report, build_stix_bundle, validate_stix_bundle,
+};
 use async_trait::async_trait;
 use serde::Serialize;
 use serde_json::json;
@@ -73,6 +75,8 @@ impl SandboxSettings {
         let versions = BTreeMap::from([
             ("argus".into(), env!("CARGO_PKG_VERSION").into()),
             ("argus-worker".into(), env!("CARGO_PKG_VERSION").into()),
+            ("argus-rules".into(), argus_analysis::RULESET_VERSION.into()),
+            ("stix".into(), STIX_SPEC_VERSION.into()),
         ]);
         Ok(Self {
             analysis_duration: Duration::from_secs(config.analysis_duration_seconds),
@@ -551,12 +555,14 @@ impl SandboxJobHandler {
         artifacts: &[CollectedArtifact],
     ) -> Result<AnalysisOutput, OrchestratorError> {
         const MAX_FRIDA_SUMMARY_BYTES: usize = 1024 * 1024;
+        const MAX_FRIDA_TRACE_BYTES: usize = 16 * 1024 * 1024;
         let mut buffers: Vec<(String, Vec<u8>)> = Vec::new();
         for artifact in artifacts {
             let limit = match artifact.kind.as_str() {
                 "audit_log" => Some(DEFAULT_MAX_AUDIT_BYTES),
                 "pcap" => Some(DEFAULT_MAX_PCAP_BYTES),
                 "frida_summary" => Some(MAX_FRIDA_SUMMARY_BYTES),
+                "frida_trace" => Some(MAX_FRIDA_TRACE_BYTES),
                 _ => None,
             };
             let Some(limit) = limit else {
@@ -676,17 +682,41 @@ impl SandboxJobHandler {
             report_artifacts.push(network_artifact);
         }
 
-        let report = build_report(ReportInput {
+        let build_input = |artifacts: Vec<Artifact>| ReportInput {
             analysis,
             status: AnalysisStatus::Completed,
             image_id: analysis.image_id.clone(),
             finished_at: Some(now),
             output,
-            artifacts: report_artifacts.clone(),
+            artifacts,
             config_hash: self.settings.config_hash.clone(),
             image_sha256: self.settings.image_sha256.clone(),
             versions: self.settings.versions.clone(),
-        });
+        };
+        let preliminary = build_report(build_input(report_artifacts.clone()));
+        preliminary
+            .validate()
+            .map_err(|error| OrchestratorError::Handler(format!("report validation: {error}")))?;
+        let stix_bundle = build_stix_bundle(&preliminary, now);
+        validate_stix_bundle(&stix_bundle)
+            .map_err(|error| OrchestratorError::Handler(format!("STIX validation: {error}")))?;
+        let stix_bytes = serde_json::to_vec_pretty(&stix_bundle).map_err(|error| {
+            error!(error = %error, "cannot serialize STIX bundle");
+            OrchestratorError::Handler("cannot serialize STIX bundle".into())
+        })?;
+        let stix_artifact = self
+            .store_generated_artifact(
+                ctx,
+                "stix",
+                Some("application/stix+json;version=2.1"),
+                &stix_bytes,
+                preliminary.summary.truncated,
+                now,
+            )
+            .await?;
+        report_artifacts.push(stix_artifact);
+
+        let report = build_report(build_input(report_artifacts.clone()));
         report
             .validate()
             .map_err(|error| OrchestratorError::Handler(format!("report validation: {error}")))?;
@@ -708,6 +738,8 @@ impl SandboxJobHandler {
             analysis_id = %ctx.analysis.id,
             events = output.events.len(),
             processes = output.process_tree.len(),
+            findings = report.findings.len(),
+            iocs = report.iocs.len(),
             "analysis artifacts and report persisted"
         );
         Ok(())

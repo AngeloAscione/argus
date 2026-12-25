@@ -9,7 +9,7 @@ use argus_config::{ArgusConfig, DEFAULT_PROFILE_LINUX};
 use argus_domain::AnalysisStatus;
 use argus_frida::FridaClient;
 use argus_hypervisor::QemuHypervisor;
-use argus_report::Report;
+use argus_report::{Report, StixBundle, validate_stix_bundle};
 use argus_store::LocalBlobStore;
 use argus_testkit::MemoryRepository;
 use argus_worker::{SandboxJobHandler, SandboxSettings, Worker, WorkerSettings};
@@ -283,6 +283,7 @@ exit 0
     assert!(kinds.contains(&"frida_trace"));
     assert!(kinds.contains(&"frida_summary"));
     assert!(kinds.contains(&"network"));
+    assert!(kinds.contains(&"stix"));
 
     let uri = format!("/api/v1/analyses/{}/report", created.id);
     let (status, _, bytes) = send(&harness.app, authenticated_get(&uri)).await;
@@ -298,7 +299,32 @@ exit 0
         report.process_tree.len()
     );
     assert!(report.summary.api_call_count > 0);
-    for kind in ["audit_log", "network", "frida_trace", "frida_summary"] {
+    assert!(!report.findings.is_empty());
+    assert_eq!(report.summary.finding_count, report.findings.len());
+    assert!(report.findings.iter().any(|finding| {
+        finding.rule_id == "ARGUS-NET-001"
+            && finding
+                .attack_techniques
+                .iter()
+                .any(|technique| technique == "T1071.001")
+            && !finding.evidence.is_empty()
+    }));
+    assert!(report.iocs.iter().any(|ioc| {
+        ioc.kind == argus_report::IocKind::Domain && ioc.value == "simulated.argus.test"
+    }));
+    assert!(
+        report
+            .iocs
+            .iter()
+            .any(|ioc| ioc.value == created.sample_sha256.as_str())
+    );
+    for kind in [
+        "audit_log",
+        "network",
+        "frida_trace",
+        "frida_summary",
+        "stix",
+    ] {
         assert!(
             report
                 .artifacts
@@ -353,6 +379,34 @@ exit 0
     assert_eq!(status, StatusCode::OK);
     assert!(!bytes.is_empty());
     assert!(String::from_utf8_lossy(&bytes).contains("type=SYSCALL"));
+
+    let uri = format!("/api/v1/analyses/{}/stix", created.id);
+    let (status, headers, bytes) = send(&harness.app, authenticated_get(&uri)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/stix+json;version=2.1")
+    );
+    let stix: StixBundle = serde_json::from_slice(&bytes).expect("stix bundle");
+    validate_stix_bundle(&stix).expect("valid STIX 2.1 bundle");
+
+    let uri = format!("/api/v1/analyses/{}/events?limit=2", created.id);
+    let (status, _, bytes) = send(&harness.app, authenticated_get(&uri)).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = serde_json::from_slice(&bytes).expect("events page");
+    let first_page = page["items"].as_array().expect("items").clone();
+    assert_eq!(first_page.len(), 2);
+    assert!(page["next_cursor"].is_string());
+    assert!(first_page[0].get("id").is_some());
+
+    let uri = format!("/api/v1/analyses/{}/api-calls?limit=1", created.id);
+    let (status, _, bytes) = send(&harness.app, authenticated_get(&uri)).await;
+    assert_eq!(status, StatusCode::OK);
+    let page: serde_json::Value = serde_json::from_slice(&bytes).expect("api calls page");
+    assert!(!page["items"].as_array().expect("items").is_empty());
+    assert_eq!(page["items"][0]["source"], "frida");
 
     let runs = std::fs::read_dir(hypervisor.runs_root()).expect("runs root");
     assert_eq!(
