@@ -9,3 +9,12 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+argus-domain = { version = "0.1.0", path = "../argus-domain" }
+argus-orchestrator = { version = "0.1.0", path = "../argus-orchestrator" }
+async-trait.workspace = true
+hex.workspace = true
+sha2.workspace = true
+time.workspace = true
+tokio.workspace = true

@@ -4,6 +4,26 @@ This document describes the intended production topology and operational rules.
 Exact systemd units and deployment manifests are added as the corresponding
 milestones are implemented.
 
+## Local development database
+
+PostgreSQL for development and integration tests is defined in the root
+`compose.yaml`:
+
+```bash
+cp .env.example .env
+docker compose up -d postgres
+set -a; . ./.env; set +a
+cargo test --workspace --all-targets
+```
+
+- Image is pinned by version and digest; the service binds only to `127.0.0.1`.
+- A named volume holds data; `docker compose down -v` destroys it.
+- The init script creates the `argus` and `argus_test` databases on first start.
+- CI uses an equivalent pinned PostgreSQL service and exports
+  `ARGUS_TEST_DATABASE_URL`.
+- `ARGUS_TEST_EMBEDDED=1` is a development-only fallback for machines without
+  Docker; it starts an ephemeral PostgreSQL for the store integration test.
+
 ## Topology
 
 - **API host(s):** stateless `argus-api` behind a TLS reverse proxy; serves web UI

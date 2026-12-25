@@ -30,3 +30,21 @@ ci: fmt-check clippy test deny
 # Build all workspace crates.
 build:
     cargo build --workspace
+
+# Start local PostgreSQL (requires Docker Compose).
+db-up:
+    docker compose up -d postgres
+
+# Stop local PostgreSQL.
+db-down:
+    docker compose down
+
+# Destroy local PostgreSQL data volume (destructive).
+db-reset:
+    docker compose down -v
+
+# Run workspace tests against the Compose PostgreSQL database.
+test-db:
+    if [ -f .env ]; then set -a; . ./.env; set +a; fi; \
+    : "$${ARGUS_TEST_DATABASE_URL:?set ARGUS_TEST_DATABASE_URL or create .env from .env.example}"; \
+    cargo test --workspace --all-targets

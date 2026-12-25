@@ -20,4 +20,25 @@ pub enum DomainError {
         /// Requested next state.
         to: AnalysisStatus,
     },
+
+    /// A string was not a valid analysis status.
+    #[error("invalid analysis status: {0}")]
+    InvalidStatus(String),
+}
+
+/// Errors produced by persistence adapters.
+#[derive(Debug, Error, Clone, PartialEq, Eq)]
+pub enum StoreError {
+    /// A requested record does not exist.
+    #[error("not found: {0}")]
+    NotFound(String),
+    /// A conflicting record already exists.
+    #[error("conflict: {0}")]
+    Conflict(String),
+    /// Data or state violated a storage constraint.
+    #[error("invalid data: {0}")]
+    InvalidData(String),
+    /// The backing store failed.
+    #[error("backend error: {0}")]
+    Backend(String),
 }

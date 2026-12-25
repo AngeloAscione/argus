@@ -1,6 +1,7 @@
 use crate::DomainError;
 use serde::{Deserialize, Serialize};
 use std::fmt;
+use std::str::FromStr;
 
 /// Lifecycle state of an analysis.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -33,6 +34,24 @@ pub enum AnalysisStatus {
 }
 
 impl AnalysisStatus {
+    /// Returns the canonical snake_case representation used by storage and APIs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Queued => "queued",
+            Self::Provisioning => "provisioning",
+            Self::Booting => "booting",
+            Self::Transferring => "transferring",
+            Self::Running => "running",
+            Self::Collecting => "collecting",
+            Self::Analyzing => "analyzing",
+            Self::Reporting => "reporting",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Cancelling => "cancelling",
+            Self::Cancelled => "cancelled",
+        }
+    }
+
     /// Returns true if no further transition is possible.
     pub const fn is_terminal(self) -> bool {
         matches!(self, Self::Completed | Self::Failed | Self::Cancelled)
@@ -74,20 +93,28 @@ impl AnalysisStatus {
 
 impl fmt::Display for AnalysisStatus {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = match self {
-            Self::Queued => "queued",
-            Self::Provisioning => "provisioning",
-            Self::Booting => "booting",
-            Self::Transferring => "transferring",
-            Self::Running => "running",
-            Self::Collecting => "collecting",
-            Self::Analyzing => "analyzing",
-            Self::Reporting => "reporting",
-            Self::Completed => "completed",
-            Self::Failed => "failed",
-            Self::Cancelling => "cancelling",
-            Self::Cancelled => "cancelled",
-        };
-        f.write_str(text)
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for AnalysisStatus {
+    type Err = DomainError;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value {
+            "queued" => Ok(Self::Queued),
+            "provisioning" => Ok(Self::Provisioning),
+            "booting" => Ok(Self::Booting),
+            "transferring" => Ok(Self::Transferring),
+            "running" => Ok(Self::Running),
+            "collecting" => Ok(Self::Collecting),
+            "analyzing" => Ok(Self::Analyzing),
+            "reporting" => Ok(Self::Reporting),
+            "completed" => Ok(Self::Completed),
+            "failed" => Ok(Self::Failed),
+            "cancelling" => Ok(Self::Cancelling),
+            "cancelled" => Ok(Self::Cancelled),
+            other => Err(DomainError::InvalidStatus(other.to_string())),
+        }
     }
 }

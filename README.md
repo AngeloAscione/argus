@@ -50,12 +50,12 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ## Stato del progetto
 
-Versione corrente: **0.1.0** (pre-alpha, milestone **M0 — Fondazioni**).
+Versione corrente: **0.1.0** (pre-alpha, milestone **M1 — Dominio e persistenza**).
 
 | Milestone | Contenuto | Stato |
 |---|---|---|
 | M0 | Workspace Rust, toolchain, CI, docs, ADR, versioning | Base pronta |
-| M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API skeleton | Pianificato |
+| M1 | Dominio, persistenza PostgreSQL, coda DB, object store, API submit/status/cancel, worker core | Base pronta |
 | M2 | Hypervisor QEMU/KVM, overlay, QMP/QGA, rete isolata, cleanup | Pianificato |
 | M3 | Pipeline Golden Image Windows | Pianificato |
 | M4 | Analisi E2E benigna con Sysmon e report | Pianificato |
@@ -92,12 +92,13 @@ Dettagli in [`docs/architecture.md`](docs/architecture.md).
 
 ## Requisiti
 
-### Sviluppo (M0)
+### Sviluppo (M0/M1)
 
 - Linux x86_64 (o macOS per lo sviluppo del solo codice host; l'E2E richiede Linux/KVM).
 - **Rust 1.100.1** — installato automaticamente da `rust-toolchain.toml` tramite `rustup`.
 - `cargo`, `rustfmt`, `clippy` (componenti del toolchain).
 - `git`.
+- **PostgreSQL 16+** per API/store; in sviluppo si usa il servizio PostgreSQL pinned in `compose.yaml` (richiede Docker Compose). I test di integrazione usano `ARGUS_TEST_DATABASE_URL`; in alternativa, solo per sviluppo senza Docker, `ARGUS_TEST_EMBEDDED=1` avvia un PostgreSQL temporaneo scaricato da `postgresql_embedded`.
 - `just` opzionale per i task (`just check`, `just ci`).
 - `cargo-deny` opzionale in locale; eseguito in CI.
 
@@ -155,7 +156,47 @@ Output atteso di `argusctl version`:
 argusctl 0.1.0
 ```
 
-In questa fase (M0) non sono ancora disponibili API, worker o VM: le crate non ancora implementate compilano come moduli documentati e vengono riempite secondo la roadmap.
+### PostgreSQL locale con Docker Compose
+
+Per portabilità e riproducibilità, PostgreSQL è definito in `compose.yaml` con immagine pinned by digest, healthcheck, volume e init script:
+
+```bash
+cp .env.example .env
+docker compose up -d postgres
+docker compose ps
+
+# Test completi (unitari + integrazione PostgreSQL)
+set -a; . ./.env; set +a
+cargo test --workspace
+```
+
+Il servizio ascolta solo su `127.0.0.1:5432`, crea i database `argus` e `argus_test` al primo avvio e usa il volume `argus_postgres_data`. `docker compose down -v` azzera i dati (distruttivo). La CI GitHub Actions usa un servizio PostgreSQL pinned equivalente e imposta `ARGUS_TEST_DATABASE_URL`.
+
+Senza Docker, per sviluppo locale è possibile impostare `ARGUS_TEST_EMBEDDED=1` e lasciare che il solo test di integrazione avvii un PostgreSQL temporaneo tramite `postgresql_embedded` (richiede rete al primo setup). Questa modalità non è il default e non sostituisce il servizio Docker/CI.
+
+### Avvio API (M1)
+
+`argus-api` richiede PostgreSQL e una API key via ambiente:
+
+```bash
+set -a; . ./.env; set +a
+export ARGUS_DATA_DIR="./.argus"
+cargo run -p argus-api
+```
+
+All'avvio il servizio applica le migrazioni SQL e ascolta su `127.0.0.1:8080` (configurabile con `ARGUS_API_BIND_ADDR`).
+
+Endpoint M1:
+
+- `POST /api/v1/analyses` — multipart con campo `file`; salva nel CAS, calcola SHA-256, crea analisi `queued`, risponde `202` con `Location`.
+- `GET /api/v1/analyses?limit=&cursor=&status=` — lista paginata a cursore.
+- `GET /api/v1/analyses/{id}` — stato dell'analisi.
+- `POST /api/v1/analyses/{id}/cancel` — richiesta di cancellazione.
+- `GET /api/v1/openapi.json` — specifica OpenAPI 3.1 generata (pubblica).
+- `GET /healthz`, `GET /readyz` — health/readiness non autenticati.
+- Tutte le route `/api/v1/*` richiedono `Authorization: Bearer <ARGUS_API_KEY>` (eccetto `openapi.json`).
+
+`argus-worker` fornisce il core di claim/lease/heartbeat/reconciliazione ed è coperto da test con `FakeJobHandler`; il worker eseguibile con backend QEMU/KVM arriva in M2. `argus-hypervisor`, `argus-collectors`, `argus-analysis`, `argus-report` (STIX) e `web/` restano da implementare secondo la roadmap.
 
 ## Struttura del repository
 

@@ -9,3 +9,9 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+argus-domain = { version = "0.1.0", path = "../argus-domain" }
+async-trait.workspace = true
+thiserror.workspace = true
+time.workspace = true

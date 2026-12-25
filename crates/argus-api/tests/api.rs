@@ -1,0 +1,283 @@
+use argus_api::{AnalysisResponse, ApiState, router};
+use argus_domain::{AnalysisRepository, AnalysisStatus, BlobStore};
+use argus_testkit::{MemoryBlobStore, MemoryRepository};
+use axum::Router;
+use axum::body::Body;
+use axum::http::header::{AUTHORIZATION, CONTENT_TYPE, LOCATION};
+use axum::http::{HeaderMap, Request, StatusCode};
+use http_body_util::BodyExt;
+use serde::de::DeserializeOwned;
+use sha2::{Digest, Sha256};
+use std::sync::Arc;
+use tempfile::TempDir;
+use tower::ServiceExt;
+
+const API_KEY: &str = "test-api-key";
+
+struct TestApp {
+    app: Router,
+    repo: Arc<MemoryRepository>,
+    blobs: Arc<MemoryBlobStore>,
+    _dir: TempDir,
+}
+
+fn test_app(max_sample_bytes: u64) -> TestApp {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let repo = Arc::new(MemoryRepository::new());
+    let blobs = Arc::new(MemoryBlobStore::new());
+    let state = ApiState::new(
+        repo.clone(),
+        blobs.clone(),
+        API_KEY,
+        max_sample_bytes,
+        dir.path().join("uploads"),
+    );
+    TestApp {
+        app: router(state),
+        repo,
+        blobs,
+        _dir: dir,
+    }
+}
+
+fn get_request(uri: &str, key: Option<&str>) -> Request<Body> {
+    let mut builder = Request::builder().method("GET").uri(uri);
+    if let Some(key) = key {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {key}"));
+    }
+    builder.body(Body::empty()).expect("request")
+}
+
+fn post_request(uri: &str, key: Option<&str>, body: Body) -> Request<Body> {
+    let mut builder = Request::builder().method("POST").uri(uri);
+    if let Some(key) = key {
+        builder = builder.header(AUTHORIZATION, format!("Bearer {key}"));
+    }
+    builder.body(body).expect("request")
+}
+
+fn multipart_request(filename: &str, bytes: &[u8]) -> Request<Body> {
+    let boundary = "argus-test-boundary";
+    let mut body = Vec::new();
+    body.extend_from_slice(
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+        )
+        .as_bytes(),
+    );
+    body.extend_from_slice(bytes);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+
+    Request::builder()
+        .method("POST")
+        .uri("/api/v1/analyses")
+        .header(AUTHORIZATION, format!("Bearer {API_KEY}"))
+        .header(
+            CONTENT_TYPE,
+            format!("multipart/form-data; boundary={boundary}"),
+        )
+        .body(Body::from(body))
+        .expect("request")
+}
+
+async fn send(app: &Router, request: Request<Body>) -> (StatusCode, HeaderMap, Vec<u8>) {
+    let response = app.clone().oneshot(request).await.expect("oneshot");
+    let status = response.status();
+    let headers = response.headers().clone();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .expect("body collect")
+        .to_bytes()
+        .to_vec();
+    (status, headers, bytes)
+}
+
+fn parse_json<T: DeserializeOwned>(bytes: &[u8]) -> T {
+    serde_json::from_slice(bytes).expect("valid json")
+}
+
+#[tokio::test]
+async fn api_requires_bearer_key_on_v1_routes() {
+    let app = test_app(1024);
+
+    let (status, _, bytes) = send(&app.app, get_request("/api/v1/analyses", None)).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "missing_api_key");
+
+    let (status, _, bytes) =
+        send(&app.app, get_request("/api/v1/analyses", Some("wrong-key"))).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_api_key");
+
+    let (status, _, bytes) = send(&app.app, get_request("/api/v1/analyses", Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    let list: serde_json::Value = parse_json(&bytes);
+    assert_eq!(list["items"].as_array().expect("items array").len(), 0);
+}
+
+#[tokio::test]
+async fn openapi_spec_is_public_and_contains_v1_paths() {
+    let app = test_app(1024);
+
+    let (status, _, bytes) = send(&app.app, get_request("/api/v1/openapi.json", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let spec: serde_json::Value = parse_json(&bytes);
+    assert_eq!(spec["info"]["title"], "ARGUS API");
+    assert!(spec["paths"]["/api/v1/analyses"].is_object());
+    assert!(spec["paths"]["/api/v1/analyses/{id}/cancel"].is_object());
+    assert!(spec["components"]["securitySchemes"]["bearer_auth"].is_object());
+}
+
+#[tokio::test]
+async fn health_and_readiness_are_unauthenticated() {
+    let app = test_app(1024);
+
+    let (status, _, bytes) = send(&app.app, get_request("/healthz", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let health: serde_json::Value = parse_json(&bytes);
+    assert_eq!(health["status"], "ok");
+
+    let (status, _, bytes) = send(&app.app, get_request("/readyz", None)).await;
+    assert_eq!(status, StatusCode::OK);
+    let ready: serde_json::Value = parse_json(&bytes);
+    assert_eq!(ready["status"], "ready");
+}
+
+#[tokio::test]
+async fn upload_creates_queued_analysis_and_can_be_listed_fetched_and_cancelled() {
+    let app = test_app(1024);
+    let payload = b"hello-argus";
+    let expected_sha = hex::encode(Sha256::digest(payload));
+
+    let (status, headers, bytes) =
+        send(&app.app, multipart_request("../../evil.exe", payload)).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let location = headers
+        .get(LOCATION)
+        .and_then(|value| value.to_str().ok())
+        .expect("Location header")
+        .to_string();
+
+    let created: AnalysisResponse = parse_json(&bytes);
+    assert_eq!(created.status, AnalysisStatus::Queued);
+    assert_eq!(created.sample_sha256.as_str(), expected_sha);
+    assert!(!created.cancel_requested);
+    assert_eq!(location, format!("/api/v1/analyses/{}", created.id));
+
+    let sample = app
+        .repo
+        .get_sample(&created.sample_sha256)
+        .await
+        .expect("sample lookup")
+        .expect("sample exists");
+    assert_eq!(sample.original_filename, "evil.exe");
+    assert_eq!(sample.size_bytes, payload.len() as u64);
+    assert!(
+        app.blobs
+            .exists(&created.sample_sha256)
+            .await
+            .expect("blob exists")
+    );
+    assert_eq!(
+        app.blobs
+            .read_bytes(&created.sample_sha256)
+            .await
+            .expect("blob bytes"),
+        payload
+    );
+
+    let (status, _, bytes) = send(&app.app, get_request(&location, Some(API_KEY))).await;
+    assert_eq!(status, StatusCode::OK);
+    let fetched: AnalysisResponse = parse_json(&bytes);
+    assert_eq!(fetched.id, created.id);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request("/api/v1/analyses?status=queued&limit=10", Some(API_KEY)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let list: serde_json::Value = parse_json(&bytes);
+    assert_eq!(list["items"].as_array().expect("items array").len(), 1);
+    assert_eq!(list["items"][0]["id"], created.id.to_string());
+    assert!(list["next_cursor"].is_null());
+
+    let (status, _, bytes) = send(
+        &app.app,
+        post_request(
+            &format!("/api/v1/analyses/{}/cancel", created.id),
+            Some(API_KEY),
+            Body::empty(),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let cancelled: AnalysisResponse = parse_json(&bytes);
+    assert!(cancelled.cancel_requested);
+
+    let stored = app
+        .repo
+        .get_analysis(created.id)
+        .await
+        .expect("analysis lookup")
+        .expect("analysis exists");
+    assert!(stored.cancel_requested_at.is_some());
+}
+
+#[tokio::test]
+async fn upload_rejects_oversized_sample() {
+    let app = test_app(4);
+    let (status, headers, bytes) = send(&app.app, multipart_request("big.bin", b"12345")).await;
+    assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE);
+    assert_eq!(
+        headers
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok()),
+        Some("application/json")
+    );
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "sample_too_large");
+    assert!(
+        app.repo
+            .list_analyses(10, None, None)
+            .await
+            .expect("list")
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn upload_rejects_empty_sample() {
+    let app = test_app(1024);
+    let (status, _, bytes) = send(&app.app, multipart_request("empty.bin", b"")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "empty_sample");
+}
+
+#[tokio::test]
+async fn invalid_ids_and_filters_return_problem_details() {
+    let app = test_app(1024);
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request("/api/v1/analyses/not-a-uuid", Some(API_KEY)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_id");
+
+    let (status, _, bytes) = send(
+        &app.app,
+        get_request("/api/v1/analyses?status=bogus", Some(API_KEY)),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let problem: serde_json::Value = parse_json(&bytes);
+    assert_eq!(problem["code"], "invalid_status");
+}

@@ -7,6 +7,32 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
 
 ## [Unreleased]
 
+### Added
+
+- `argus-domain`: `Analysis`, `SampleRecord`, `ArtifactRecord`, `StoreError`, and
+  async repository/blob ports.
+- `argus-config`: database URL, API bind address, worker lease/heartbeat/poll
+  settings, timeouts, and `ARGUS_*` environment overrides.
+- `argus-store`: PostgreSQL migrations, `PostgresStore` repository/queue with
+  `FOR UPDATE SKIP LOCKED` claims, lease heartbeat, cancellation, reconciliation,
+  artifact persistence, and `LocalBlobStore` content-addressed storage.
+- `argus-api`: Axum server with streaming multipart upload, SHA-256/CAS storage,
+  Bearer API key middleware, RFC 9457 errors, cursor pagination, OpenAPI 3.1 spec
+  at `/api/v1/openapi.json`, health/readiness, and submit/status/list/cancel
+  endpoints.
+- `argus-orchestrator` and `argus-worker`: job-handler contract and worker core
+  with claim loop, heartbeat, cancellation, failure finalization, and lease
+  reconciliation.
+- `argus-testkit`: `MemoryRepository`, `MemoryBlobStore`, and `FakeJobHandler`.
+- Integration tests for API, worker, local blob store, and PostgreSQL repository.
+- Docker Compose PostgreSQL service pinned by digest, with healthcheck, init
+  script, `.env.example`, and a matching CI service container.
+
+### Changed
+
+- Integration tests use `ARGUS_TEST_DATABASE_URL` by default; a development-only
+  `ARGUS_TEST_EMBEDDED=1` fallback starts an ephemeral PostgreSQL.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

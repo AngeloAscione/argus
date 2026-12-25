@@ -1,14 +1,19 @@
-//! Pure domain types for ARGUS.
+//! Pure domain types and ports for ARGUS.
 //!
-//! This crate intentionally contains no I/O, database, hypervisor, or HTTP code.
-//! Everything here must be deterministic and unit-testable.
+//! This crate intentionally contains no I/O, database, hypervisor, or HTTP
+//! implementation. Ports are declared here so adapters can be swapped in tests
+//! and production without leaking infrastructure into the domain.
 
+mod analysis;
 mod error;
 mod id;
+mod ports;
 mod status;
 
-pub use error::DomainError;
+pub use analysis::{Analysis, ArtifactRecord, ReconcileReport, SampleRecord};
+pub use error::{DomainError, StoreError};
 pub use id::{AnalysisId, SampleSha256};
+pub use ports::{AnalysisRepository, BlobStore, StoredBlob};
 pub use status::AnalysisStatus;
 
 /// Version of the domain crate, inherited from the workspace SemVer version.
@@ -16,8 +21,9 @@ pub const DOMAIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(test)]
 mod tests {
-    use super::{AnalysisId, AnalysisStatus, DomainError, SampleSha256};
+    use super::{Analysis, AnalysisId, AnalysisStatus, DomainError, SampleRecord, SampleSha256};
     use std::str::FromStr;
+    use time::OffsetDateTime;
 
     #[test]
     fn analysis_id_generates_uuid_v7_and_roundtrips() {
@@ -96,8 +102,82 @@ mod tests {
     }
 
     #[test]
-    fn status_serializes_as_snake_case() {
-        let json = serde_json::to_string(&AnalysisStatus::Provisioning).expect("serialize status");
-        assert_eq!(json, "\"provisioning\"");
+    fn status_serializes_as_snake_case_and_parses_back() {
+        for status in [
+            AnalysisStatus::Queued,
+            AnalysisStatus::Provisioning,
+            AnalysisStatus::Booting,
+            AnalysisStatus::Transferring,
+            AnalysisStatus::Running,
+            AnalysisStatus::Collecting,
+            AnalysisStatus::Analyzing,
+            AnalysisStatus::Reporting,
+            AnalysisStatus::Completed,
+            AnalysisStatus::Failed,
+            AnalysisStatus::Cancelling,
+            AnalysisStatus::Cancelled,
+        ] {
+            let json = serde_json::to_string(&status).expect("serialize status");
+            assert_eq!(json, format!("\"{}\"", status.as_str()));
+            assert_eq!(
+                AnalysisStatus::from_str(json.trim_matches('"')).expect("parse status"),
+                status
+            );
+        }
+        assert!(matches!(
+            AnalysisStatus::from_str("bogus"),
+            Err(DomainError::InvalidStatus(_))
+        ));
+    }
+
+    #[test]
+    fn analysis_transition_sets_start_and_finish_timestamps() {
+        let now = OffsetDateTime::now_utc();
+        let sample = SampleSha256::parse(&"d".repeat(64)).expect("valid digest");
+        let mut analysis = Analysis {
+            id: AnalysisId::generate(),
+            sample_sha256: sample,
+            status: AnalysisStatus::Queued,
+            profile: "windows-10-default".into(),
+            image_id: None,
+            network_mode: "isolated".into(),
+            attempts: 0,
+            worker_id: None,
+            lease_expires_at: None,
+            cancel_requested_at: None,
+            created_at: now,
+            started_at: None,
+            finished_at: None,
+            error_code: None,
+            error_message: None,
+        };
+
+        analysis
+            .transition_to(AnalysisStatus::Provisioning, now)
+            .expect("start provisioning");
+        assert_eq!(analysis.started_at, Some(now));
+
+        analysis
+            .transition_to(AnalysisStatus::Failed, now)
+            .expect("mark failed");
+        assert_eq!(analysis.status, AnalysisStatus::Failed);
+        assert_eq!(analysis.finished_at, Some(now));
+        assert!(analysis.is_terminal());
+    }
+
+    #[test]
+    fn sample_record_roundtrips_with_rfc3339_timestamp() {
+        let record = SampleRecord {
+            sha256: SampleSha256::parse(&"e".repeat(64)).expect("valid digest"),
+            size_bytes: 42,
+            original_filename: "sample.exe".into(),
+            content_type: Some("application/octet-stream".into()),
+            created_at: OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("valid time"),
+        };
+
+        let json = serde_json::to_string(&record).expect("serialize sample");
+        assert!(json.contains("2023-11-14T22:13:20Z"));
+        let decoded: SampleRecord = serde_json::from_str(&json).expect("deserialize sample");
+        assert_eq!(decoded, record);
     }
 }

@@ -1,8 +1,17 @@
 # ARGUS configuration example.
-# Copy to argus.toml and override with environment variables in deployment.
-# Secrets must never be stored in this file.
+# Copy to argus.toml and point ARGUS_CONFIG at it. Environment overrides use the
+# ARGUS_* variables documented in crates/argus-config.
+# Secrets must never be stored in this file: set ARGUS_API_KEY and database
+# credentials through the service environment.
 
 data_dir = "/var/lib/argus"
 max_sample_bytes = 104857600 # 100 MiB
 analysis_duration_seconds = 120
 max_concurrent_vms = 1
+database_url = "postgres://argus:argus@127.0.0.1:5432/argus"
+api_bind_addr = "127.0.0.1:8080"
+worker_lease_seconds = 60
+worker_heartbeat_seconds = 15
+worker_poll_interval_ms = 250
+boot_timeout_seconds = 120
+collect_timeout_seconds = 120

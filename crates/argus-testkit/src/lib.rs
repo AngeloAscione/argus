@@ -1,5 +1,413 @@
-//! Test doubles and fixtures for ARGUS.
+//! Test doubles and deterministic helpers for ARGUS.
 //!
-//! Fake hypervisor and collector implementations, deterministic builders, and
-//! small sanitized fixtures belong here. Never place real malware in this
-//! crate. Implementation starts in milestone M1.
+//! Never place real malware or production secrets here.
+
+use argus_domain::{
+    Analysis, AnalysisId, AnalysisRepository, AnalysisStatus, ArtifactRecord, BlobStore,
+    ReconcileReport, SampleRecord, SampleSha256, StoreError, StoredBlob,
+};
+use argus_orchestrator::{JobContext, JobHandler, JobOutcome, OrchestratorError};
+use async_trait::async_trait;
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex, MutexGuard};
+use time::OffsetDateTime;
+
+#[derive(Debug, Default)]
+struct RepositoryState {
+    samples: HashMap<SampleSha256, SampleRecord>,
+    analyses: HashMap<AnalysisId, Analysis>,
+    artifacts: Vec<ArtifactRecord>,
+}
+
+/// In-memory implementation of [`AnalysisRepository`] for tests.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryRepository {
+    state: Arc<Mutex<RepositoryState>>,
+}
+
+impl MemoryRepository {
+    /// Creates an empty repository.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, RepositoryState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+#[async_trait]
+impl AnalysisRepository for MemoryRepository {
+    async fn ping(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+
+    async fn create_analysis(
+        &self,
+        sample: &SampleRecord,
+        analysis: &Analysis,
+    ) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        state
+            .samples
+            .entry(sample.sha256.clone())
+            .or_insert_with(|| sample.clone());
+        if state.analyses.contains_key(&analysis.id) {
+            return Err(StoreError::Conflict(format!(
+                "analysis {} already exists",
+                analysis.id
+            )));
+        }
+        state.analyses.insert(analysis.id, analysis.clone());
+        Ok(())
+    }
+
+    async fn get_sample(&self, sha256: &SampleSha256) -> Result<Option<SampleRecord>, StoreError> {
+        Ok(self.lock().samples.get(sha256).cloned())
+    }
+
+    async fn get_analysis(&self, id: AnalysisId) -> Result<Option<Analysis>, StoreError> {
+        Ok(self.lock().analyses.get(&id).cloned())
+    }
+
+    async fn list_analyses(
+        &self,
+        limit: u32,
+        cursor: Option<AnalysisId>,
+        status: Option<AnalysisStatus>,
+    ) -> Result<Vec<Analysis>, StoreError> {
+        let state = self.lock();
+        let mut analyses: Vec<Analysis> = state
+            .analyses
+            .values()
+            .filter(|analysis| status.is_none_or(|wanted| analysis.status == wanted))
+            .filter(|analysis| cursor.is_none_or(|after| analysis.id < after))
+            .cloned()
+            .collect();
+        analyses.sort_by_key(|analysis| std::cmp::Reverse(analysis.id));
+        analyses.truncate(limit as usize);
+        Ok(analyses)
+    }
+
+    async fn claim_next(
+        &self,
+        worker_id: &str,
+        now: OffsetDateTime,
+        lease: time::Duration,
+    ) -> Result<Option<Analysis>, StoreError> {
+        let mut state = self.lock();
+        let next_id = state
+            .analyses
+            .values()
+            .filter(|analysis| analysis.status == AnalysisStatus::Queued)
+            .min_by(|left, right| {
+                left.created_at
+                    .cmp(&right.created_at)
+                    .then_with(|| left.id.cmp(&right.id))
+            })
+            .map(|analysis| analysis.id);
+
+        let Some(id) = next_id else {
+            return Ok(None);
+        };
+        let expires_at = now
+            .checked_add(lease)
+            .ok_or_else(|| StoreError::InvalidData("lease expiration overflow".into()))?;
+        let analysis = state
+            .analyses
+            .get_mut(&id)
+            .ok_or_else(|| StoreError::NotFound(format!("analysis {id}")))?;
+        analysis.status = AnalysisStatus::Provisioning;
+        analysis.worker_id = Some(worker_id.to_string());
+        analysis.lease_expires_at = Some(expires_at);
+        analysis.attempts = analysis.attempts.saturating_add(1);
+        if analysis.started_at.is_none() {
+            analysis.started_at = Some(now);
+        }
+        Ok(Some(analysis.clone()))
+    }
+
+    async fn heartbeat(
+        &self,
+        id: AnalysisId,
+        worker_id: &str,
+        expires_at: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some(analysis) = state.analyses.get_mut(&id) else {
+            return Ok(false);
+        };
+        if analysis.worker_id.as_deref() != Some(worker_id) || analysis.is_terminal() {
+            return Ok(false);
+        }
+        analysis.lease_expires_at = Some(expires_at);
+        Ok(true)
+    }
+
+    async fn transition_status(
+        &self,
+        id: AnalysisId,
+        expected: AnalysisStatus,
+        next: AnalysisStatus,
+        now: OffsetDateTime,
+        error_code: Option<&str>,
+        error_message: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some(analysis) = state.analyses.get_mut(&id) else {
+            return Ok(false);
+        };
+        if analysis.status != expected || analysis.transition_to(next, now).is_err() {
+            return Ok(false);
+        }
+        if let Some(code) = error_code {
+            analysis.error_code = Some(code.to_string());
+        }
+        if let Some(message) = error_message {
+            analysis.error_message = Some(message.to_string());
+        }
+        Ok(true)
+    }
+
+    async fn request_cancel(
+        &self,
+        id: AnalysisId,
+        now: OffsetDateTime,
+    ) -> Result<bool, StoreError> {
+        let mut state = self.lock();
+        let Some(analysis) = state.analyses.get_mut(&id) else {
+            return Ok(false);
+        };
+        if analysis.is_terminal() {
+            return Ok(false);
+        }
+        if analysis.cancel_requested_at.is_none() {
+            analysis.cancel_requested_at = Some(now);
+        }
+        Ok(true)
+    }
+
+    async fn reconcile_expired(&self, now: OffsetDateTime) -> Result<ReconcileReport, StoreError> {
+        let mut state = self.lock();
+        let mut report = ReconcileReport::default();
+
+        for analysis in state.analyses.values_mut() {
+            let Some(expires_at) = analysis.lease_expires_at else {
+                continue;
+            };
+            if expires_at >= now {
+                continue;
+            }
+            match analysis.status {
+                AnalysisStatus::Provisioning
+                | AnalysisStatus::Booting
+                | AnalysisStatus::Transferring => {
+                    analysis.status = AnalysisStatus::Queued;
+                    analysis.worker_id = None;
+                    analysis.lease_expires_at = None;
+                    report.requeued += 1;
+                }
+                AnalysisStatus::Running
+                | AnalysisStatus::Collecting
+                | AnalysisStatus::Analyzing
+                | AnalysisStatus::Reporting
+                | AnalysisStatus::Cancelling => {
+                    analysis.status = AnalysisStatus::Failed;
+                    analysis.worker_id = None;
+                    analysis.lease_expires_at = None;
+                    analysis.finished_at = Some(now);
+                    analysis.error_code = Some("worker_lost".into());
+                    analysis.error_message = Some("worker lease expired".into());
+                    report.failed += 1;
+                }
+                AnalysisStatus::Queued
+                | AnalysisStatus::Completed
+                | AnalysisStatus::Failed
+                | AnalysisStatus::Cancelled => {}
+            }
+        }
+
+        Ok(report)
+    }
+
+    async fn insert_artifact(&self, artifact: &ArtifactRecord) -> Result<(), StoreError> {
+        let mut state = self.lock();
+        let exists = state
+            .artifacts
+            .iter()
+            .any(|item| item.analysis_id == artifact.analysis_id && item.kind == artifact.kind);
+        if !exists {
+            state.artifacts.push(artifact.clone());
+        }
+        Ok(())
+    }
+
+    async fn list_artifacts(
+        &self,
+        analysis_id: AnalysisId,
+    ) -> Result<Vec<ArtifactRecord>, StoreError> {
+        let state = self.lock();
+        let mut artifacts: Vec<ArtifactRecord> = state
+            .artifacts
+            .iter()
+            .filter(|artifact| artifact.analysis_id == analysis_id)
+            .cloned()
+            .collect();
+        artifacts.sort_by(|left, right| left.kind.cmp(&right.kind));
+        Ok(artifacts)
+    }
+}
+
+/// In-memory implementation of [`BlobStore`] for tests.
+#[derive(Debug, Clone, Default)]
+pub struct MemoryBlobStore {
+    blobs: Arc<Mutex<HashMap<SampleSha256, Vec<u8>>>>,
+}
+
+impl MemoryBlobStore {
+    /// Creates an empty blob store.
+    pub fn new() -> Self {
+        Self::default()
+    }
+}
+
+#[async_trait]
+impl BlobStore for MemoryBlobStore {
+    async fn put_file(&self, source: &Path) -> Result<StoredBlob, StoreError> {
+        let bytes = tokio::fs::read(source)
+            .await
+            .map_err(|error| StoreError::Backend(format!("cannot read source file: {error}")))?;
+        let hash = hex::encode(Sha256::digest(&bytes));
+        let sha256 = SampleSha256::parse(&hash)
+            .map_err(|error| StoreError::InvalidData(error.to_string()))?;
+        let size_bytes = bytes.len() as u64;
+        self.blobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(sha256.clone(), bytes);
+        Ok(StoredBlob { sha256, size_bytes })
+    }
+
+    async fn read_bytes(&self, sha256: &SampleSha256) -> Result<Vec<u8>, StoreError> {
+        self.blobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .get(sha256)
+            .cloned()
+            .ok_or_else(|| StoreError::NotFound(format!("blob {sha256} does not exist")))
+    }
+
+    async fn exists(&self, sha256: &SampleSha256) -> Result<bool, StoreError> {
+        Ok(self
+            .blobs
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .contains_key(sha256))
+    }
+
+    async fn ping(&self) -> Result<(), StoreError> {
+        Ok(())
+    }
+}
+
+/// Deterministic behavior for [`FakeJobHandler`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FakeBehavior {
+    /// Walk all phases and finish in `reporting`.
+    Complete,
+    /// Return a handler error while in the given phase.
+    FailAt(AnalysisStatus),
+    /// Transition to `cancelling` while in the given phase.
+    CancelAt(AnalysisStatus),
+}
+
+/// Test handler that performs validated phase transitions.
+#[derive(Debug, Clone)]
+pub struct FakeJobHandler {
+    behavior: FakeBehavior,
+}
+
+impl FakeJobHandler {
+    /// Creates a handler that walks the happy path.
+    pub fn complete() -> Self {
+        Self {
+            behavior: FakeBehavior::Complete,
+        }
+    }
+
+    /// Creates a handler that fails when reaching `status`.
+    pub fn fail_at(status: AnalysisStatus) -> Self {
+        Self {
+            behavior: FakeBehavior::FailAt(status),
+        }
+    }
+
+    /// Creates a handler that cancels when reaching `status`.
+    pub fn cancel_at(status: AnalysisStatus) -> Self {
+        Self {
+            behavior: FakeBehavior::CancelAt(status),
+        }
+    }
+}
+
+#[async_trait]
+impl JobHandler for FakeJobHandler {
+    async fn execute(&self, ctx: &JobContext) -> Result<JobOutcome, OrchestratorError> {
+        let mut current = AnalysisStatus::Provisioning;
+
+        match self.behavior {
+            FakeBehavior::FailAt(status) if status == current => {
+                return Err(OrchestratorError::Handler(format!(
+                    "forced failure at {current}"
+                )));
+            }
+            FakeBehavior::CancelAt(status) if status == current => {
+                ctx.transition_phase(
+                    current,
+                    AnalysisStatus::Cancelling,
+                    OffsetDateTime::now_utc(),
+                )
+                .await?;
+                return Ok(JobOutcome::Cancelled);
+            }
+            _ => {}
+        }
+
+        for next in [
+            AnalysisStatus::Booting,
+            AnalysisStatus::Transferring,
+            AnalysisStatus::Running,
+            AnalysisStatus::Collecting,
+            AnalysisStatus::Analyzing,
+            AnalysisStatus::Reporting,
+        ] {
+            ctx.transition_phase(current, next, OffsetDateTime::now_utc())
+                .await?;
+            current = next;
+
+            match self.behavior {
+                FakeBehavior::FailAt(status) if status == current => {
+                    return Err(OrchestratorError::Handler(format!(
+                        "forced failure at {current}"
+                    )));
+                }
+                FakeBehavior::CancelAt(status) if status == current => {
+                    ctx.transition_phase(
+                        current,
+                        AnalysisStatus::Cancelling,
+                        OffsetDateTime::now_utc(),
+                    )
+                    .await?;
+                    return Ok(JobOutcome::Cancelled);
+                }
+                _ => {}
+            }
+        }
+
+        Ok(JobOutcome::Completed)
+    }
+}

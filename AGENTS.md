@@ -3,7 +3,7 @@
 > Contratto operativo per agenti di coding e sviluppatori.
 > Leggere questo file prima di qualsiasi modifica. In caso di conflitto tra questo documento e il codice legacy, vince questo documento.
 >
-> **Stato:** repository Rust `argus_rust/` inizializzato (M0, versione SemVer `0.1.0`). Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
+> **Stato:** repository Rust `argus_rust/` con M0 completo e base M1 implementata (versione SemVer `0.1.0`): store PostgreSQL, object store, API submit/status/cancel, worker core con lease e test. Il prototipo Python legacy è in `../legacy/` e va trattato come **riferimento in sola lettura**, non come base da estendere.
 
 ---
 
@@ -22,6 +22,9 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 - Toolchain fissata da `rust-toolchain.toml` (Rust `1.100.1`), `Cargo.lock` versionato, lints condivisi e policy `cargo-deny`.
 - Documentazione iniziale: `README.md`, `CHANGELOG.md`, `CONTRIBUTING.md`, `SECURITY.md`, `docs/architecture.md`, `docs/threat-model.md`, `docs/guest-image.md`, `docs/operations.md`, `docs/versioning.md`, ADR `0001`–`0007`.
 - CI GitHub Actions per formato, Clippy, test e `cargo-deny`; Dependabot configurato.
+- M1 implementato: `Analysis`/`SampleRecord`/`ArtifactRecord` e porte repository/blob in `argus-domain`; migrazioni PostgreSQL, repository, coda con lease e riconciliazione in `argus-store`; object store content-addressed locale; API `axum` con upload streaming, API key, errori RFC 9457, paginazione a cursore e OpenAPI 3.1 in `/api/v1/openapi.json`; worker core con heartbeat/cancel/failure e `FakeJobHandler` in `argus-testkit`; test di integrazione API/worker/PostgreSQL.
+- PostgreSQL di sviluppo e test è dockerizzato in `compose.yaml` (immagine pinned by digest, healthcheck, volume, init script); `ARGUS_TEST_DATABASE_URL` è la via primaria per i test, con fallback dev opzionale `ARGUS_TEST_EMBEDDED=1`.
+- `argus-worker` è ancora una libreria core: il binario con backend QEMU/KVM arriva in M2. `argus-hypervisor`, `argus-collectors`, `argus-analysis`, STIX e `web/` restano da implementare.
 - Il prototipo Python originale è stato spostato integralmente in `../legacy/` (fuori dal nuovo repo): `vm-manager/`, ISO, video, `results/`, `malware_samples/`, `binary_test/`, `prova.xml`, `evtxtract`, `test_qemu_agent/`, `win10-net.xml`, `venv/`.
 - La Golden Image Windows non è ancora ricostruibile: la pipeline dichiarativa è prevista in M3 (`guest/windows/`). Gli ISO e i campioni restano fuori dal repository.
 
@@ -374,6 +377,7 @@ Queste regole non sono negoziabili. Un cambiamento che le indebolisce richiede u
 ### NEVER
 
 - **NEVER** eseguire campioni, archiviarli in Git o inviarli a servizi esterni (VirusTotal, sandbox online, ecc.) senza richiesta esplicita.
+- **NEVER** esporre PostgreSQL su `0.0.0.0` o pubblicare porte del servizio Docker oltre `127.0.0.1` in sviluppo.
 - **NEVER** usare `sudo`/`virsh qemu-agent-command`/shell interpolation in codice di servizio.
 - **NEVER** attaccare la VM a una rete NAT/bridge con accesso a Internet o riutilizzare `win10-net.xml`.
 - **NEVER** esporre `frida-server` o QGA sulla rete di egress o su tutte le interfacce.
@@ -385,7 +389,7 @@ Queste regole non sono negoziabili. Un cambiamento che le indebolisce richiede u
 
 ### Threat model sintetico
 
-Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden, evidenze. Avversari: campione malevolo (codice arbitrario nel guest), client API malevolo, input malformato, dipendenza compromessa, operatore distratto. Confini: guest↔host (QEMU/KVM, virtio, QGA/Frida), API↔Internet, worker↔DB/storage, host↔Internet. Ogni confine va testato con casi negativi. Documento completo in `docs/threat-model.md` (da creare in M0).
+Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden, evidenze. Avversari: campione malevolo (codice arbitrario nel guest), client API malevolo, input malformato, dipendenza compromessa, operatore distratto. Confini: guest↔host (QEMU/KVM, virtio, QGA/Frida), API↔Internet, worker↔DB/storage, host↔Internet. Ogni confine va testato con casi negativi. Documento completo in `docs/threat-model.md`.
 
 ---
 
@@ -397,6 +401,8 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 ├── Cargo.toml
 ├── rust-toolchain.toml
 ├── justfile
+├── compose.yaml
+├── .env.example
 ├── .gitignore
 ├── README.md
 ├── LICENSE-MIT
@@ -444,6 +450,7 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 │   ├── frida/
 │   └── benign/
 ├── deploy/
+│   ├── docker/
 │   ├── systemd/
 │   ├── nftables/
 │   └── ...
@@ -532,18 +539,25 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 
 ## 8. Comandi e verifica
 
-> Stato M0: il workspace Cargo esiste e i comandi base sono operativi. I comandi di sviluppo di M1+ sono il contratto target da aggiungere man mano. Non eseguire i comandi legacy Python come verifica del rewrite.
+> Stato M1: il workspace Cargo, lo store PostgreSQL, l'API e il worker core sono operativi. Il binario worker con backend QEMU arriva in M2. Non eseguire i comandi legacy Python come verifica del rewrite.
 
-Comandi operativi in M0:
+Comandi operativi in M1:
 
 ```bash
 cargo fmt --all -- --check
 cargo clippy --workspace --all-targets --all-features -- -D warnings
 cargo test --workspace --all-targets
 cargo run -p argus-cli -- version
-just check        # fmt-check + clippy + test
-just deny         # cargo-deny
+
+# PostgreSQL locale e test di integrazione (Docker Compose)
+just db-up
+set -a; . ./.env; set +a
+cargo test --workspace --all-targets
+just test-db
+just db-down
 ```
+
+Alternativa senza Docker per il solo test PostgreSQL: `ARGUS_TEST_EMBEDDED=1 cargo test -p argus-store --test postgres`.
 
 Comandi previsti per le milestone successive:
 
