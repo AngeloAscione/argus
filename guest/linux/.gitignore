@@ -16,6 +16,7 @@
 
 # Rust launcher artifacts
 /argus-launcher/target/
+/argus-pause/target/
 target/
 
 # Secrets / local configuration

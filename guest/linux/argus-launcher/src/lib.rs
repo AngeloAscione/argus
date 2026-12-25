@@ -3,8 +3,9 @@
 //! Runtime contract (paths under `/var/lib/argus/run` by default):
 //!
 //! * `job.json`: host-written `{"sample_path":"/home/argus/argus-sample.bin","timeout_seconds":N}`.
-//! * `started.json`: launcher-written `{"pid":<u32>}` once the sample is
-//!   stopped in `pre_exec` before `execve`.
+//! * `started.json`: launcher-written `{"pid":<u32>}` once the sample has
+//!   completed `execve` and is stopped at its entry point via a ptrace
+//!   exec trap (then detached with `SIGSTOP`).
 //! * `resume.flag`: host-written `resume\n` after Frida attaches; the launcher
 //!   checks that the trimmed content is exactly `resume`.
 //! * `result.json`: launcher-written atomically
@@ -14,7 +15,10 @@
 //! The guest-side process is started with `CommandExt::pre_exec`, which runs
 //! only async-signal-safe calls: `setpgid(0, 0)` (so the timeout can kill the
 //! whole process group), `prctl(PR_SET_PDEATHSIG, SIGKILL)` and
-//! `raise(SIGSTOP)`. The launcher uses `fork(2)` + `CommandExt::exec()` instead
+//! `ptrace(PTRACE_TRACEME)`. The kernel reports the successful `execve` as a
+//! `SIGTRAP` stop; the launcher detaches with a pending `SIGSTOP`, leaving the
+//! real sample image stopped at its entry point so Frida can attach before the
+//! first instruction. The launcher uses `fork(2)` + `CommandExt::exec()` instead
 //! of `Command::spawn()` because the standard library's spawn blocks on its
 //! CLOEXEC exec-error pipe until `execve` runs; with a stopped child that would
 //! deadlock before `started.json` could be written.
@@ -37,6 +41,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 pub const LAUNCHER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_RUN_DIR: &str = "/var/lib/argus/run";
 pub const SAMPLE_ROOT: &str = "/home/argus";
+pub const PAUSE_SHIM_PATH: &str = "/opt/argus/argus-pause.so";
 pub const MAX_TIMEOUT_SECONDS: u64 = 86_400;
 pub const DEFAULT_RESUME_TIMEOUT_SECONDS: u64 = 120;
 pub const MAX_RESUME_TIMEOUT_SECONDS: u64 = 600;
@@ -206,6 +211,65 @@ pub fn resume_flag_ready(bytes: &[u8]) -> bool {
         .unwrap_or(false)
 }
 
+fn wait_pause_ready(fd: i32, pid: libc::pid_t, deadline: Instant) -> Result<(), String> {
+    loop {
+        let mut poll_fd = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: poll_fd is a valid single-entry pollfd array.
+        let polled = unsafe { libc::poll(&mut poll_fd, 1, 50) };
+        if polled > 0 {
+            let mut byte = 0_u8;
+            // SAFETY: read one byte from the launcher-owned handshake socket.
+            let read_bytes = unsafe { libc::read(fd, (&mut byte as *mut u8).cast(), 1) };
+            if read_bytes == 1 && byte == b'R' {
+                return Ok(());
+            }
+            return Err("sample closed the pause handshake before main".to_string());
+        }
+        if polled < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(format!("pause handshake poll failed: {error}"));
+        }
+        let mut status = 0;
+        // SAFETY: pid is our child and status is a valid output pointer.
+        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        if waited == pid {
+            return Err(format!(
+                "sample exited before reaching main (exit_code={:?})",
+                exit_code_from_status(status)
+            ));
+        }
+        if Instant::now() >= deadline {
+            return Err("sample did not reach the pause handshake".to_string());
+        }
+    }
+}
+
+fn write_pause_resume(fd: i32) -> Result<(), String> {
+    let byte = b'G';
+    loop {
+        // SAFETY: write one byte to the launcher-owned handshake socket.
+        let written = unsafe { libc::write(fd, (&byte as *const u8).cast(), 1) };
+        if written == 1 {
+            return Ok(());
+        }
+        if written < 0 {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(format!("cannot write pause handshake resume: {error}"));
+        }
+        return Err("short write on pause handshake socket".to_string());
+    }
+}
+
 /// Runs one job. Returns `Ok(())` when the launcher handled the job and wrote
 /// `result.json` (including sample/resume timeouts). Protocol or launcher
 /// errors return `Err`; when possible an error `result.json` is written so a
@@ -317,23 +381,98 @@ pub fn run(options: &Options) -> Result<(), String> {
     // Prepare the command before fork. In the child only the pre_exec closure
     // and execve run; the closure only calls async-signal-safe libc functions.
     let sample_dir = sample.parent().unwrap_or_else(|| Path::new("/"));
+    let pause_shim_path = std::env::var_os("ARGUS_PAUSE_SHIM_PATH")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(PAUSE_SHIM_PATH));
+    let pause_shim = pause_shim_path.as_path();
+    let use_preload_shim = pause_shim.is_file();
     let mut command = Command::new(&sample);
+    let mut handshake_parent_fd: Option<i32> = None;
+    let mut handshake_child_fd: Option<i32> = None;
+    if use_preload_shim {
+        let mut fds = [0_i32; 2];
+        // SAFETY: socketpair fills the two descriptors on success.
+        let created =
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, fds.as_mut_ptr()) };
+        if created != 0 {
+            let message = format!(
+                "cannot create pause socketpair: {}",
+                io::Error::last_os_error()
+            );
+            let _ = write_outcome(
+                &paths,
+                None,
+                &ResultFile {
+                    exit_code: None,
+                    timed_out: false,
+                },
+                Details {
+                    error: Some(message.clone()),
+                    ..Details::default()
+                },
+            );
+            return Err(message);
+        }
+        // Move the child endpoint to a high descriptor so sample fds cannot
+        // collide with it, and keep it non-CLOEXEC so exec inherits it.
+        // SAFETY: fds[1] is a valid descriptor owned by this process.
+        let high = unsafe { libc::fcntl(fds[1], libc::F_DUPFD, 200) };
+        // SAFETY: close the original endpoint after duplication.
+        unsafe {
+            libc::close(fds[1]);
+        }
+        if high < 0 {
+            // SAFETY: close remaining endpoint on failure.
+            unsafe {
+                libc::close(fds[0]);
+            }
+            let message = format!("cannot duplicate pause fd: {}", io::Error::last_os_error());
+            let _ = write_outcome(
+                &paths,
+                None,
+                &ResultFile {
+                    exit_code: None,
+                    timed_out: false,
+                },
+                Details {
+                    error: Some(message.clone()),
+                    ..Details::default()
+                },
+            );
+            return Err(message);
+        }
+        command.env("LD_PRELOAD", pause_shim);
+        command.env("ARGUS_PAUSE_FD", high.to_string());
+        handshake_parent_fd = Some(fds[0]);
+        handshake_child_fd = Some(high);
+    }
     command
         .current_dir(sample_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
+    let parent_fd_to_close = handshake_parent_fd;
     // SAFETY: the closure runs between fork and execve in the child and only
-    // invokes async-signal-safe syscalls (`setpgid`, `prctl`, `raise`).
+    // invokes async-signal-safe syscalls (`setpgid`, `prctl`, `close`, `ptrace`).
     unsafe {
-        command.pre_exec(|| {
+        command.pre_exec(move || {
             if libc::setpgid(0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
             // Do not leave the sample (or its process group) behind if the
             // launcher process dies unexpectedly.
             let _ = libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
-            if libc::raise(libc::SIGSTOP) != 0 {
+            if let Some(fd) = parent_fd_to_close {
+                libc::close(fd);
+            }
+            if !use_preload_shim
+                && libc::ptrace(
+                    libc::PTRACE_TRACEME,
+                    0,
+                    std::ptr::null_mut::<libc::c_void>(),
+                    std::ptr::null_mut::<libc::c_void>(),
+                ) != 0
+            {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -345,6 +484,15 @@ pub fn run(options: &Options) -> Result<(), String> {
     // failure without running Rust destructors.
     let pid = unsafe { libc::fork() };
     if pid < 0 {
+        // SAFETY: close both launcher-owned handshake endpoints on failure.
+        unsafe {
+            if let Some(fd) = handshake_parent_fd {
+                libc::close(fd);
+            }
+            if let Some(fd) = handshake_child_fd {
+                libc::close(fd);
+            }
+        }
         let message = format!("fork failed: {}", io::Error::last_os_error());
         let _ = write_outcome(
             &paths,
@@ -365,29 +513,30 @@ pub fn run(options: &Options) -> Result<(), String> {
         // SAFETY: async-signal-safe immediate exit in the forked child.
         unsafe { libc::_exit(127) };
     }
+    if let Some(fd) = handshake_child_fd {
+        // SAFETY: close the parent's copy of the child endpoint; the child
+        // inherited its own high-numbered copy across exec.
+        unsafe {
+            libc::close(fd);
+        }
+    }
 
-    // Wait until the child has actually delivered SIGSTOP before publishing
-    // started.json. This closes the race where the host could write
-    // resume.flag and the launcher could send SIGCONT before the child stops.
+    // Wait for the child to reach the pause handshake (shim) or the ptrace
+    // stop (fallback) before publishing started.json.
     let mut status: libc::c_int = 0;
     let stop_deadline = Instant::now() + STOP_TIMEOUT;
-    loop {
-        // SAFETY: `pid` is our child and `status` is a valid output pointer.
-        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED | libc::WNOHANG) };
-        if waited == pid {
-            if libc::WIFSTOPPED(status) {
-                break;
-            }
-            if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
-                let exit_code = exit_code_from_status(status);
-                let message = format!(
-                    "sample exited before entering the suspended state (exit_code={exit_code:?})"
-                );
+    if use_preload_shim {
+        let parent_fd = match handshake_parent_fd {
+            Some(fd) => fd,
+            None => {
+                let message = "pause handshake descriptor missing".to_string();
+                kill_process_group(pid as u32);
+                let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
                 let _ = write_outcome(
                     &paths,
-                    None,
+                    Some(pid as u32),
                     &ResultFile {
-                        exit_code,
+                        exit_code: reaped.and_then(exit_code_from_status),
                         timed_out: false,
                     },
                     Details {
@@ -397,30 +546,14 @@ pub fn run(options: &Options) -> Result<(), String> {
                 );
                 return Err(message);
             }
-        } else if waited < 0 {
-            let error = io::Error::last_os_error();
-            if error.raw_os_error() == Some(libc::EINTR) {
-                continue;
-            }
-            let message = format!("waitpid failed while waiting for SIGSTOP: {error}");
-            let _ = write_outcome(
-                &paths,
-                None,
-                &ResultFile {
-                    exit_code: None,
-                    timed_out: false,
-                },
-                Details {
-                    error: Some(message.clone()),
-                    ..Details::default()
-                },
-            );
-            return Err(message);
-        }
-        if Instant::now() >= stop_deadline {
+        };
+        if let Err(message) = wait_pause_ready(parent_fd, pid, stop_deadline) {
             kill_process_group(pid as u32);
             let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
-            let message = "sample did not enter the suspended state".to_string();
+            // SAFETY: close parent handshake endpoint after failure.
+            unsafe {
+                libc::close(parent_fd);
+            }
             let _ = write_outcome(
                 &paths,
                 Some(pid as u32),
@@ -435,7 +568,182 @@ pub fn run(options: &Options) -> Result<(), String> {
             );
             return Err(message);
         }
-        sleep(Duration::from_millis(1));
+    } else {
+        // Wait for the ptrace exec trap (or fallback shim absent).
+        loop {
+            // SAFETY: `pid` is our child and `status` is a valid output pointer.
+            let waited =
+                unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+            if waited == pid {
+                if libc::WIFSTOPPED(status) {
+                    break;
+                }
+                if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                    let exit_code = exit_code_from_status(status);
+                    let message = format!(
+                        "sample exited before entering the suspended state (exit_code={exit_code:?})"
+                    );
+                    let _ = write_outcome(
+                        &paths,
+                        None,
+                        &ResultFile {
+                            exit_code,
+                            timed_out: false,
+                        },
+                        Details {
+                            error: Some(message.clone()),
+                            ..Details::default()
+                        },
+                    );
+                    return Err(message);
+                }
+            } else if waited < 0 {
+                let error = io::Error::last_os_error();
+                if error.raw_os_error() == Some(libc::EINTR) {
+                    continue;
+                }
+                let message = format!("waitpid failed while waiting for SIGSTOP: {error}");
+                let _ = write_outcome(
+                    &paths,
+                    None,
+                    &ResultFile {
+                        exit_code: None,
+                        timed_out: false,
+                    },
+                    Details {
+                        error: Some(message.clone()),
+                        ..Details::default()
+                    },
+                );
+                return Err(message);
+            }
+            if Instant::now() >= stop_deadline {
+                kill_process_group(pid as u32);
+                let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
+                let message = "sample did not enter the suspended state".to_string();
+                let _ = write_outcome(
+                    &paths,
+                    Some(pid as u32),
+                    &ResultFile {
+                        exit_code: reaped.and_then(exit_code_from_status),
+                        timed_out: false,
+                    },
+                    Details {
+                        error: Some(message.clone()),
+                        ..Details::default()
+                    },
+                );
+                return Err(message);
+            }
+            sleep(Duration::from_millis(1));
+        }
+
+        if !use_preload_shim {
+            // Fallback (host tests / missing shim): the child is stopped by the
+            // ptrace exec trap with the sample image mapped. Detach with a pending
+            // SIGSTOP so Frida can attach without the launcher remaining tracer.
+            // SAFETY: `pid` is our traced child; `SIGSTOP` is delivered on detach.
+            let detached = unsafe {
+                libc::ptrace(
+                    libc::PTRACE_DETACH,
+                    pid,
+                    std::ptr::null_mut::<libc::c_void>(),
+                    libc::SIGSTOP as usize as *mut libc::c_void,
+                )
+            };
+            if detached != 0 {
+                let error = io::Error::last_os_error();
+                kill_process_group(pid as u32);
+                let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
+                let message = format!("cannot detach ptrace after execve: {error}");
+                let _ = write_outcome(
+                    &paths,
+                    Some(pid as u32),
+                    &ResultFile {
+                        exit_code: reaped.and_then(exit_code_from_status),
+                        timed_out: false,
+                    },
+                    Details {
+                        error: Some(message.clone()),
+                        ..Details::default()
+                    },
+                );
+                return Err(message);
+            }
+            // Consume the post-detach SIGSTOP notification before publishing
+            // started.json so the host never observes a partially stopped target.
+            let stop_deadline = Instant::now() + STOP_TIMEOUT;
+            loop {
+                // SAFETY: `pid` is our child and `status` is a valid output pointer.
+                let waited =
+                    unsafe { libc::waitpid(pid, &mut status, libc::WUNTRACED | libc::WNOHANG) };
+                if waited == pid {
+                    if libc::WIFSTOPPED(status) {
+                        break;
+                    }
+                    if libc::WIFEXITED(status) || libc::WIFSIGNALED(status) {
+                        let exit_code = exit_code_from_status(status);
+                        let message = format!(
+                            "sample exited while being suspended after execve (exit_code={exit_code:?})"
+                        );
+                        let _ = write_outcome(
+                            &paths,
+                            None,
+                            &ResultFile {
+                                exit_code,
+                                timed_out: false,
+                            },
+                            Details {
+                                error: Some(message.clone()),
+                                started_at_unix: Some(unix_now()),
+                                ..Details::default()
+                            },
+                        );
+                        return Err(message);
+                    }
+                } else if waited < 0 {
+                    let error = io::Error::last_os_error();
+                    if error.raw_os_error() == Some(libc::EINTR) {
+                        continue;
+                    }
+                    let message = format!("waitpid failed after ptrace detach: {error}");
+                    kill_process_group(pid as u32);
+                    let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
+                    let _ = write_outcome(
+                        &paths,
+                        Some(pid as u32),
+                        &ResultFile {
+                            exit_code: reaped.and_then(exit_code_from_status),
+                            timed_out: false,
+                        },
+                        Details {
+                            error: Some(message.clone()),
+                            ..Details::default()
+                        },
+                    );
+                    return Err(message);
+                }
+                if Instant::now() >= stop_deadline {
+                    kill_process_group(pid as u32);
+                    let reaped = reap_deadline(pid as u32, Duration::from_secs(2));
+                    let message = "sample did not remain stopped after execve".to_string();
+                    let _ = write_outcome(
+                        &paths,
+                        Some(pid as u32),
+                        &ResultFile {
+                            exit_code: reaped.and_then(exit_code_from_status),
+                            timed_out: false,
+                        },
+                        Details {
+                            error: Some(message.clone()),
+                            ..Details::default()
+                        },
+                    );
+                    return Err(message);
+                }
+                sleep(Duration::from_millis(1));
+            }
+        }
     }
 
     let sample_pid = pid as u32;
@@ -541,29 +849,44 @@ pub fn run(options: &Options) -> Result<(), String> {
     }
 
     // Resume the sample now that the host has instrumented it.
-    // SAFETY: `pid` is our child; SIGCONT is safe if it already exited.
-    let cont = unsafe { libc::kill(pid, libc::SIGCONT) };
-    if cont != 0 {
-        let error = io::Error::last_os_error();
-        if error.raw_os_error() != Some(libc::ESRCH) {
-            kill_process_group(sample_pid);
-            let reaped = reap_deadline(sample_pid, KILL_REAP_TIMEOUT);
-            let message = format!("cannot resume sample: {error}");
-            let _ = write_outcome(
-                &paths,
-                Some(sample_pid),
-                &ResultFile {
-                    exit_code: reaped.and_then(exit_code_from_status),
-                    timed_out: false,
-                },
-                Details {
-                    error: Some(message.clone()),
-                    started_at_unix: Some(started_at_unix),
-                    ..Details::default()
-                },
-            );
-            return Err(message);
+    let resume_result = if let Some(parent_fd) = handshake_parent_fd.take() {
+        let result = write_pause_resume(parent_fd);
+        // SAFETY: close the parent endpoint after sending resume.
+        unsafe {
+            libc::close(parent_fd);
         }
+        result
+    } else {
+        // SAFETY: `pid` is our child; SIGCONT is safe if it already exited.
+        let cont = unsafe { libc::kill(pid, libc::SIGCONT) };
+        if cont == 0 {
+            Ok(())
+        } else {
+            let error = io::Error::last_os_error();
+            if error.raw_os_error() == Some(libc::ESRCH) {
+                Ok(())
+            } else {
+                Err(format!("cannot resume sample: {error}"))
+            }
+        }
+    };
+    if let Err(message) = resume_result {
+        kill_process_group(sample_pid);
+        let reaped = reap_deadline(sample_pid, KILL_REAP_TIMEOUT);
+        let _ = write_outcome(
+            &paths,
+            Some(sample_pid),
+            &ResultFile {
+                exit_code: reaped.and_then(exit_code_from_status),
+                timed_out: false,
+            },
+            Details {
+                error: Some(message.clone()),
+                started_at_unix: Some(started_at_unix),
+                ..Details::default()
+            },
+        );
+        return Err(message);
     }
 
     // Enforce the sample timeout.

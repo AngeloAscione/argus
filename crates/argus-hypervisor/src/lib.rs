@@ -8,6 +8,7 @@ pub mod guest;
 mod qemu;
 mod qga;
 mod qmp;
+mod simulator;
 
 pub use guest::{GuestAdapter, GuestExecResult, GuestSession};
 pub use qemu::QemuHypervisor;

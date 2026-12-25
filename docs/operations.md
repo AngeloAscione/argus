@@ -88,6 +88,11 @@ cargo test --workspace --all-targets
   periodic reaper repeats lease reconciliation while the worker runs. Mark
   non-recoverable analyses as failed with an explicit error code.
 - If cleanup fails, keep an alert/metric and retry; never hide orphan resources.
+- `network_mode=simulated` can be selected on upload to expose only the per-run
+  loopback HTTP/TLS simulator via `guestfwd`; `isolated` remains the default.
+- Frida config (`[frida]`) enables spawn-before-resume tracing; artifacts are
+  `frida_trace`, `frida_summary`, `network`, `pcap`, `audit_log`, `events`,
+  `process_tree`, and `report`.
 
 ## Backup and recovery
 

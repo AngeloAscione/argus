@@ -72,6 +72,15 @@ fn multipart_request_with_profile(
     bytes: &[u8],
     profile: Option<&str>,
 ) -> Request<Body> {
+    multipart_request_with_options(filename, bytes, profile, None)
+}
+
+fn multipart_request_with_options(
+    filename: &str,
+    bytes: &[u8],
+    profile: Option<&str>,
+    network_mode: Option<&str>,
+) -> Request<Body> {
     let boundary = "argus-test-boundary";
     let mut body = Vec::new();
     body.extend_from_slice(
@@ -85,6 +94,14 @@ fn multipart_request_with_profile(
         body.extend_from_slice(
             format!(
                 "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"profile\"\r\n\r\n{profile}"
+            )
+            .as_bytes(),
+        );
+    }
+    if let Some(mode) = network_mode {
+        body.extend_from_slice(
+            format!(
+                "\r\n--{boundary}\r\nContent-Disposition: form-data; name=\"network_mode\"\r\n\r\n{mode}"
             )
             .as_bytes(),
         );
@@ -333,6 +350,30 @@ async fn report_and_artifact_endpoints_serve_persisted_bytes() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     let problem: serde_json::Value = parse_json(&bytes);
     assert_eq!(problem["code"], "invalid_artifact_kind");
+}
+
+#[tokio::test]
+async fn upload_accepts_simulated_network_and_rejects_nat_or_unknown_mode() {
+    let app = test_app(1024);
+    let (status, _, bytes) = send(
+        &app.app,
+        multipart_request_with_options("sample.bin", b"sample", None, Some("simulated")),
+    )
+    .await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let created: AnalysisResponse = parse_json(&bytes);
+    assert_eq!(created.network_mode, "simulated");
+
+    for mode in ["nat", "bogus"] {
+        let (status, _, bytes) = send(
+            &app.app,
+            multipart_request_with_options("sample.bin", b"sample", None, Some(mode)),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        let problem: serde_json::Value = parse_json(&bytes);
+        assert_eq!(problem["code"], "invalid_network_mode");
+    }
 }
 
 #[tokio::test]

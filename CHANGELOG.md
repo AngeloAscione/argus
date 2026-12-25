@@ -114,6 +114,42 @@ and this project adheres to [Semantic Versioning 2.0.0](https://semver.org/spec/
   (`ARGUS_TEST_LINUX_IMAGE`) covering upload via API, QEMU worker execution,
   process tree, PCAP/audit log retrieval, report validation, and run cleanup.
 
+### Added (M5)
+
+- `network_mode=simulated`: API validates `isolated` (default) / `simulated`
+  (rejects `nat`); QEMU adds only per-run loopback `guestfwd` rules to Rust
+  HTTP/TLS responders (`argus-hypervisor::simulator`), never NAT/shared bridge.
+- Capture controls: configurable `qemu.capture_snaplen` (default 256) and
+  `qemu.capture_max_bytes` (default 64 MiB); a monitor stops QEMU `filter-dump`
+  at the cap via QMP and marks the `pcap` artifact `truncated`.
+- `argus-collectors::pcap`: bounded PCAP parser for IPv4 flows, DNS
+  query/response, HTTP method/URI/Host/User-Agent, and TLS ClientHello SNI
+  (Ethernet/raw-IP/cooked link types, malformed/truncated flags).
+- `argus-analysis`: network events normalized from PCAP, `network` artifact
+  summary, Frida summary `api_call_count`/truncation propagation.
+- `argus-frida` crate (isolated `unsafe` FFI exception) using `frida-sys` with
+  auto-download devkit; attaches to the suspended sample PID, loads the
+  versioned Linux trace script generated from `guest/linux/frida/api-list.json`,
+  streams batches into `FridaTraceWriter`, and posts a bounded dispose/flush.
+- `argus-collectors::frida`: bounded host trace writer with per-API/global/byte
+  caps, argument truncation, malformed message and callback-drop counters, and
+  collector/session traits.
+- `argus-worker`: Frida attach happens after launcher `started.json` and before
+  `resume.flag`; `frida_trace` (NDJSON) and `frida_summary` (JSON) artifacts are
+  persisted with the run; attach failure fails the analysis before resume.
+- Linux Golden Image: `argus-pause.so` LD_PRELOAD constructor performs a
+  one-shot socketpair handshake before `main` (ready byte -> block in
+  interruptible read -> resume byte), keeping the sample in state `S` and
+  avoiding libc startup symbol interposition; launcher allocates the
+  socketpair on a high descriptor, exposes `LD_PRELOAD`/`ARGUS_PAUSE_FD`, and
+  keeps a ptrace fallback for host unit tests. Frida can attach while the
+  sample sleeps before main; E2E samples use high I/O descriptors so they do
+  not close Frida's control descriptors.
+- Tests: PCAP parser fixtures, Frida trace writer bounds, config validation,
+  API network mode, QEMU simulated args/capture cap monitor; full-stack Linux
+  E2E now generates DNS/HTTP/TLS traffic without Internet, verifies parsed
+  network records, Frida trace/summary artifacts, API retrieval, and cleanup.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

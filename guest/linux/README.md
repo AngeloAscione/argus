@@ -37,6 +37,7 @@ without updating both sides.
 | Root login | None; no root AutoLogon and no password login |
 | Launcher executable | `/opt/argus/argus-launcher` (static x86_64 Linux musl binary) |
 | Launcher invocation | `/usr/sbin/runuser -u argus -- /opt/argus/argus-launcher` (no args), spawned by QGA as root |
+| Pause shim | `/opt/argus/argus-pause.so` (LD_PRELOAD constructor: one-shot socketpair handshake before main; writes ready, blocks in interruptible read, resumes on launcher byte) |
 | Run directory | `/var/lib/argus/run`, owned `argus:argus`, mode `0750` |
 | `job.json` | `/var/lib/argus/run/job.json` — `{"sample_path":"/home/argus/argus-sample.bin","timeout_seconds":N}` |
 | `started.json` | `/var/lib/argus/run/started.json` — `{"pid":<u32>}` (written atomically after the child is stopped) |
@@ -102,10 +103,14 @@ file.
 5. Remove stale run files, write `/var/lib/argus/run/job.json`, then spawn
    `/usr/sbin/runuser -u argus -- /opt/argus/argus-launcher` via QGA
    `guest-exec`/`spawn`.
-6. Poll `/var/lib/argus/run/started.json` for `{"pid":N}` (sample stopped in
-   `pre_exec` before `execve`). Attach Frida to PID `N`.
+6. Poll `/var/lib/argus/run/started.json` for `{"pid":N}` (dynamic sample
+   paused by the one-shot `argus-pause.so` LD_PRELOAD constructor socketpair
+   handshake before `main`; fallback ptrace `execve` trap is used only if the
+   shim is absent in host unit tests). Attach Frida to PID `N`, load the trace
+   script, then write `resume.flag`.
 7. Write `/var/lib/argus/run/resume.flag` with bytes `resume\n`.
-8. Launcher sends `SIGCONT`, enforces `timeout_seconds`, kills the sample
+8. Launcher writes the handshake resume byte (or sends `SIGCONT` in fallback),
+   enforces `timeout_seconds`, kills the sample
    process group on timeout, and writes `result.json` atomically. Poll
    `result.json` with deadline (`timeout_seconds` + margin; launcher's own
    resume timeout defaults to 120 s and yields `timed_out: true` if
@@ -127,6 +132,12 @@ guest/linux/
 │   ├── Cargo.lock
 │   ├── src/{main.rs,lib.rs}
 │   └── tests/launcher.rs         end-to-end tests using --allow-test-paths + temp dirs
+├── argus-pause/                  standalone no_std LD_PRELOAD pause shim
+│   ├── Cargo.toml
+│   └── src/lib.rs
+├── frida/                        versioned Linux trace script + API list
+│   ├── argus-trace.js
+│   └── api-list.json
 ├── systemd/argus-frida.service   Frida server unit (user argus, 0.0.0.0:27042, Restart=always)
 ├── audit/argus.rules             auditd baseline (uid >= 1000, argus_exec/argus_file/argus_net)
 ├── sysctl/99-argus.conf          kernel.yama.ptrace_scope = 0
@@ -185,7 +196,10 @@ Not committed (see `.gitignore` and the root `.gitignore`):
    (`frida-server-17.32.3-linux-x86_64`), renamed to `frida-server`.
 3. **`argus-launcher`** built from `guest/linux/argus-launcher` for
    `x86_64-unknown-linux-musl` (static), see §4.
-4. A filled **`versions.lock.json`** inside the artifacts directory (copy of
+4. **`argus-pause.so`** built from `guest/linux/argus-pause` for
+   `x86_64-unknown-linux-gnu` (`cargo build --release --target x86_64-unknown-linux-gnu`,
+   copy `libargus_pause.so` as `argus-pause.so`).
+5. A filled **`versions.lock.json`** inside the artifacts directory (copy of
    `guest/linux/versions.lock.json` with `base_image.version` and
    `qemu.host_version` edited and hashes filled).
 
@@ -198,10 +212,11 @@ Stage a flat artifacts directory (for example
 └── artifacts/
     ├── frida-server
     ├── argus-launcher
+    ├── argus-pause.so
     └── versions.lock.json
 ```
 
-`prepare-artifacts.sh` hashes `frida-server`, `argus-launcher`, the Debian base
+`prepare-artifacts.sh` hashes `frida-server`, `argus-launcher`, `argus-pause.so`, the Debian base
 qcow2, the optional QEMU binary, and every repo config referenced by the lock
 (`systemd/argus-frida.service`, `audit/argus.rules`, `sysctl/99-argus.conf`,
 `cloud-init/provision.sh`, `cloud-init/user-data.tpl`, `cloud-init/meta-data`,
@@ -387,7 +402,8 @@ present; SSH units inactive; `net.ifnames=0` in `/etc/default/grub`.
   privileged group; `debian` cloud-init user removed if present. `/home/argus`
   and `/var/lib/argus/run` are `argus:argus 0750`; `/var/lib/argus` is
   `root:root 0755`.
-- **Artifacts:** `/opt/argus/frida-server` and `/opt/argus/argus-launcher`
+- **Artifacts:** `/opt/argus/frida-server`, `/opt/argus/argus-launcher`, and
+  `/opt/argus/argus-pause.so`
   installed `root:root 0755`; `/opt/argus/versions.lock.json` `0644`.
 - **Sample placeholder:** `/home/argus/argus-sample.bin` created empty as
   `root:root 0755` (see §1). Run dir is cleared and must be empty at poweroff.
@@ -463,21 +479,28 @@ Behaviour:
    canonical path must be under `/home/argus`) and `timeout_seconds`
    (`1..=86400`). Invalid jobs write an error `result.json` plus
    `result-details.json` and exit non-zero.
-3. Starts the sample using `fork(2)` + `CommandExt::exec()`. `pre_exec` runs
-   only async-signal-safe calls: `setpgid(0, 0)` (own process group for
-   timeout cleanup), `prctl(PR_SET_PDEATHSIG, SIGKILL)`, and
-   `raise(SIGSTOP)`. `Command::spawn()` is deliberately not used because the
-   standard library blocks on its exec-error pipe until `execve`, which would
-   deadlock with a `SIGSTOP` in `pre_exec`. stdin/stdout/stderr are `/dev/null`;
-   cwd is the sample's directory.
-4. Waits (via `waitpid(..., WUNTRACED|WNOHANG)`) until the child is actually
-   stopped before atomically writing `started.json` (`{"pid":N}`). This closes
-   the race where the host could write `resume.flag` before the child stops.
+3. Starts the sample using `fork(2)` + `CommandExt::exec()`. When
+   `/opt/argus/argus-pause.so` exists (production Golden Image), the launcher
+   creates a socketpair, duplicates the child endpoint onto a high descriptor
+   (>= 200), sets `LD_PRELOAD` and `ARGUS_PAUSE_FD`, and closes the parent's
+   copy after `fork`. The shim constructor runs after dynamic loader
+   initialization, writes byte `R`, blocks in an interruptible `read` on the
+   inherited descriptor, and returns to the real `main` only after the launcher
+   writes resume byte `G`. Descendants inherit `LD_PRELOAD` but not the closed
+   descriptor, so they skip the handshake. `pre_exec` runs only
+   async-signal-safe calls: `setpgid(0, 0)`, `prctl(PR_SET_PDEATHSIG, SIGKILL)`,
+   `close` of the parent endpoint, and — only when the shim is absent (host
+   unit tests) — `ptrace(PTRACE_TRACEME)` as a fallback. stdin/stdout/stderr
+   are `/dev/null`; cwd is the sample's directory.
+4. Waits for the shim ready byte `R` (or for the fallback ptrace exec trap
+   followed by detach with a pending `SIGSTOP`), then atomically writes
+   `started.json` (`{"pid":N}`). This closes the race where the host could
+   write `resume.flag` before the child is paused.
 5. Polls `resume.flag` every 10 ms; only trimmed content `resume` counts (empty
    or partial files are ignored). On timeout (default 120 s): kills the process
    group, reaps it, writes `timed_out: true` (exit code from status, normally
    `null`), writes `result-details.json`, exits `0`.
-6. On resume: `SIGCONT`, then polls `waitpid(..., WNOHANG)` every 10 ms until
+6. On resume: writes handshake byte `G` (or sends `SIGCONT` in fallback), then polls `waitpid(..., WNOHANG)` every 10 ms until
    exit or `timeout_seconds`. On timeout: `kill(-pid, SIGKILL)` and
    `kill(pid, SIGKILL)`, reaps, writes `result.json` with `timed_out: true`
    and `exit_code: null` for signal termination. On normal exit:

@@ -28,10 +28,11 @@ Nasce come tesi triennale in Informatica (Università degli Studi di Salerno, A.
 - M3 Windows in `guest/windows/`: Packer QEMU, Autounattend Windows 10/11, provisioning PowerShell guest-side, Sysmon XML, Frida 17 trace script/API list, launcher Rust standalone, version lock, script host-side bash e manifest/schema.
 - M3 Linux in `guest/linux/`: pipeline Debian 12 genericcloud con cloud-init, QGA, Frida server Linux, utente `argus`, launcher Rust, auditd, scripts bash, smoke test e manifest; profilo primario `linux-debian-minimal`; `build.sh`, `smoke-test.sh` e `linux_e2e` verificati su host KVM locale (immagine, manifest e guest marker restano fuori Git sotto `argus_build/linux/`).
 - M4: `argus-worker` include il binario eseguibile e `SandboxJobHandler` (QEMU/KVM, cleanup, cancellazione, riconciliazione lease/orfani); `argus-collectors` implementa il parser auditd bounded, `argus-analysis` normalizza eventi e process tree, `argus-report` produce report/manifest e l'API espone report/artefatti. E2E benigno API→worker→VM Linux verificato.
-- `argus-collectors` EVTX/PCAP/Frida, `argus-analysis` correlazione/regole/ATT&CK, STIX e `web/` restano da implementare in M5/M6.
+- M5: `network_mode=simulated` usa `guestfwd` solo verso simulatori loopback HTTP/TLS (nessun NAT/Internet), QEMU `filter-dump` ha snaplen/cap con flag di troncamento, `argus-collectors::pcap` estrae flow/DNS/HTTP/TLS SNI, `argus-frida` (crate FFI) + `argus-collectors::frida` eseguono attach spawn-before-resume con trace dettagliata/summary bounded; l'API accetta `network_mode` (`isolated` default, `simulated`).
+- `argus-collectors` EVTX, `argus-analysis` correlazione/regole/ATT&CK, STIX e `web/` restano da implementare in M6/M7.
 - Il prototipo Python originale è stato spostato integralmente in `../legacy/` (fuori dal nuovo repo): `vm-manager/`, ISO, video, `results/`, `malware_samples/`, `binary_test/`, `prova.xml`, `evtxtract`, `test_qemu_agent/`, `win10-net.xml`, `venv/`.
 - La Golden Image Windows è ricostruibile dalla pipeline dichiarativa in `guest/windows/` solo con input operatore (Windows ISO, virtio-win, Sysmon, Frida, launcher) e resta profilo secondario; gli ISO/campioni restano fuori dal repository.
-- La Golden Image Linux è costruita e verificata dalla pipeline in `guest/linux/` con base Debian 12 genericcloud, cloud-init, QGA, Frida Linux e launcher statico; build, smoke test (clone `restrict=on`) ed E2E `linux_e2e` sono passati su KVM locale; gli artefatti restano fuori dal repository.
+- La Golden Image Linux è costruita e verificata dalla pipeline in `guest/linux/` con base Debian 12 genericcloud, cloud-init, QGA, Frida Linux, launcher statico e pause shim (`argus-pause.so`, costruttore LD_PRELOAD con handshake socketpair prima di `main`); build, smoke test (clone `restrict=on`) ed E2E sono passati su KVM locale; gli artefatti restano fuori dal repository.
 
 ### 1.2 Mappa legacy → rewrite
 
@@ -138,7 +139,8 @@ Crate con responsabilità e dipendenze unidirezionali. `argus-domain` non dipend
 | `argus-domain` | Tipi puri: ID, stati, eventi normalizzati, finding, errori di dominio, trait/port | solo std + serde/chrono/uuid/thiserror |
 | `argus-config` | Config tipizzata, validazione, profili immagine/rete, redazione segreti | domain |
 | `argus-hypervisor` | `Hypervisor` trait + backend QEMU/KVM: overlay, QMP, QGA/agente, rete isolata, cleanup | domain, config |
-| `argus-collectors` | Sysmon EVTX, client Frida + script guest, cattura/parsing PCAP | domain, config |
+| `argus-collectors` | auditd/PCAP parsing, Frida trace bounded writer + collector traits, futuro EVTX | domain, config |
+| `argus-frida` | crate FFI isolato per il client Frida C (`frida-sys`, auto-download devkit); unico crate autorizzato a `unsafe` | collectors |
 | `argus-analysis` | Normalizzazione, process tree, correlazione, regole, IOC, ATT&CK | domain |
 | `argus-report` | Report JSON versionato, manifest, NDJSON, STIX 2.1 | domain, analysis |
 | `argus-store` | PostgreSQL (`sqlx`), migrazioni, repository, object store CAS | domain, config |
@@ -441,8 +443,10 @@ Asset: host hypervisor, altri job/VM, campioni, credenziali/API, immagini golden
 │   ├── argus-cli/
 │   └── argus-testkit/
 ├── guest/
-│   ├── linux/                    # pipeline Debian 12 primaria (M3-Linux)
+│   ├── linux/                    # pipeline Debian 12 primaria (M3-Linux/M5)
 │   │   ├── argus-launcher/       # launcher Rust Linux statico
+│   │   ├── argus-pause/          # LD_PRELOAD constructor handshake shim (socketpair prima di main)
+│   │   ├── frida/                # script JS versionato + API list Linux
 │   │   ├── cloud-init/provision.sh
 │   │   ├── scripts/
 │   │   └── versions.lock.json

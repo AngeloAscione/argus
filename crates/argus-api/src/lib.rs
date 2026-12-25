@@ -195,6 +195,7 @@ async fn create_analysis(
 
     let mut uploaded: Option<UploadedField> = None;
     let mut requested_profile: Option<String> = None;
+    let mut requested_network_mode: Option<String> = None;
 
     while let Some(mut field) = multipart
         .next_field()
@@ -215,6 +216,19 @@ async fn create_analysis(
                     ));
                 }
                 requested_profile = Some(value);
+            }
+            Some("network_mode") => {
+                let value = field.text().await.map_err(|error| {
+                    ApiError::bad_request("invalid_network_mode", error.to_string())
+                })?;
+                let value = value.trim().to_string();
+                if value != "isolated" && value != "simulated" {
+                    return Err(ApiError::bad_request(
+                        "invalid_network_mode",
+                        "network_mode must be `isolated` or `simulated`",
+                    ));
+                }
+                requested_network_mode = Some(value);
             }
             Some("file") => {
                 if uploaded.is_some() {
@@ -319,7 +333,7 @@ async fn create_analysis(
         status: AnalysisStatus::Queued,
         profile,
         image_id: None,
-        network_mode: "isolated".into(),
+        network_mode: requested_network_mode.unwrap_or_else(|| "isolated".into()),
         attempts: 0,
         worker_id: None,
         lease_expires_at: None,

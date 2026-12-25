@@ -6,6 +6,8 @@
 
 use argus_analysis::{AnalysisOutput, ArtifactInput, analyze_artifacts};
 use argus_collectors::audit::DEFAULT_MAX_AUDIT_BYTES;
+use argus_collectors::frida::{FridaAttachRequest, FridaCollector};
+use argus_collectors::pcap::DEFAULT_MAX_PCAP_BYTES;
 use argus_config::ArgusConfig;
 use argus_domain::{
     Analysis, AnalysisStatus, ArtifactRecord, BlobStore, CollectedArtifact, Hypervisor,
@@ -63,6 +65,7 @@ impl SandboxSettings {
             "boot_timeout_seconds": config.boot_timeout_seconds,
             "collect_timeout_seconds": config.collect_timeout_seconds,
             "default_profile": &config.default_profile,
+            "frida": &config.frida,
             "qemu": &config.qemu,
         });
         let bytes = serde_json::to_vec(&safe_config)?;
@@ -90,6 +93,7 @@ pub struct SandboxJobHandler {
     hypervisor: Arc<dyn Hypervisor>,
     blobs: Arc<dyn BlobStore>,
     settings: SandboxSettings,
+    frida: Option<Arc<dyn FridaCollector>>,
 }
 
 impl SandboxJobHandler {
@@ -103,7 +107,14 @@ impl SandboxJobHandler {
             hypervisor,
             blobs,
             settings,
+            frida: None,
         }
+    }
+
+    /// Enables spawn-before-resume Frida tracing when a collector is supplied.
+    pub fn with_frida(mut self, frida: Option<Arc<dyn FridaCollector>>) -> Self {
+        self.frida = frida;
+        self
     }
 
     async fn execute_phases(
@@ -204,9 +215,62 @@ impl SandboxJobHandler {
             "sample launched suspended"
         );
 
+        let mut frida_session = None;
+        if let Some(collector) = &self.frida {
+            let guest_pid = launch.guest_pid.ok_or_else(|| {
+                OrchestratorError::Handler(
+                    "running: launcher did not report a guest PID for Frida".into(),
+                )
+            })?;
+            let trace_path = vm.run_dir.join("frida-trace.ndjson");
+            let address = format!("127.0.0.1:{}", vm.host_frida_port);
+            let attach_deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+            let session = loop {
+                let request = FridaAttachRequest {
+                    address: address.clone(),
+                    pid: guest_pid,
+                    trace_path: trace_path.clone(),
+                };
+                match collector.attach(request).await {
+                    Ok(session) => break session,
+                    Err(error) if tokio::time::Instant::now() < attach_deadline => {
+                        warn!(
+                            analysis_id = %ctx.analysis.id,
+                            error = %error,
+                            "frida not ready yet; retrying attach"
+                        );
+                        if let Some(outcome) = self.check_cancel(ctx, phase).await? {
+                            return Ok(outcome);
+                        }
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    Err(error) => {
+                        error!(
+                            analysis_id = %ctx.analysis.id,
+                            error = %error,
+                            "frida attach failed before resume"
+                        );
+                        return Err(OrchestratorError::Handler(
+                            "running: frida attach failed".into(),
+                        ));
+                    }
+                }
+            };
+            info!(
+                analysis_id = %ctx.analysis.id,
+                guest_pid,
+                "frida attached before sample resume"
+            );
+            frida_session = Some((session, trace_path));
+            // Give the agent a short settle window after the script reports
+            // ready before allowing the sample to leave the pre-main pause.
+            tokio::time::sleep(Duration::from_millis(500)).await;
+        }
+
         if let Some(outcome) = self.check_cancel(ctx, phase).await? {
             return Ok(outcome);
         }
+        info!(analysis_id = %ctx.analysis.id, "resuming sample after instrumentation");
         self.call_hypervisor(ctx, phase, "resume", self.hypervisor.resume_sample(&vm))
             .await?;
 
@@ -230,6 +294,31 @@ impl SandboxJobHandler {
             "sample execution finished"
         );
 
+        let frida_output = if let Some((session, trace_path)) = frida_session.take() {
+            let summary = session.finalize().await.map_err(|error| {
+                error!(
+                    analysis_id = %ctx.analysis.id,
+                    error = %error,
+                    "frida finalize failed"
+                );
+                OrchestratorError::Handler("running: frida finalize failed".into())
+            })?;
+            let summary_path = vm.run_dir.join("frida-summary.json");
+            let summary_bytes = serde_json::to_vec(&summary).map_err(|error| {
+                error!(error = %error, "cannot serialize frida summary");
+                OrchestratorError::Handler("running: cannot encode frida summary".into())
+            })?;
+            tokio::fs::write(&summary_path, summary_bytes)
+                .await
+                .map_err(|error| {
+                    error!(error = %error, "cannot write frida summary");
+                    OrchestratorError::Handler("running: cannot write frida summary".into())
+                })?;
+            Some((summary, trace_path, summary_path))
+        } else {
+            None
+        };
+
         if let Some(outcome) = self.check_cancel(ctx, phase).await? {
             return Ok(outcome);
         }
@@ -244,10 +333,24 @@ impl SandboxJobHandler {
                 Err(_) => Err(HypervisorError::Timeout("collect timed out".into())),
             }
         };
-        let collected = match self.wait_cancelable(ctx, collect).await? {
+        let mut collected = match self.wait_cancelable(ctx, collect).await? {
             WaitResult::Done(result) => self.hypervisor_result(ctx, phase, "collect", result)?,
             WaitResult::Cancelled => return self.cancel_phase(ctx, phase).await,
         };
+        if let Some((summary, trace_path, summary_path)) = frida_output {
+            collected.push(CollectedArtifact {
+                kind: "frida_trace".into(),
+                path: trace_path,
+                content_type: Some("application/x-ndjson".into()),
+                truncated: summary.truncated,
+            });
+            collected.push(CollectedArtifact {
+                kind: "frida_summary".into(),
+                path: summary_path,
+                content_type: Some("application/json".into()),
+                truncated: summary.truncated,
+            });
+        }
 
         self.transition(ctx, &mut phase, AnalysisStatus::Analyzing)
             .await?;
@@ -447,25 +550,33 @@ impl SandboxJobHandler {
         ctx: &JobContext,
         artifacts: &[CollectedArtifact],
     ) -> Result<AnalysisOutput, OrchestratorError> {
+        const MAX_FRIDA_SUMMARY_BYTES: usize = 1024 * 1024;
         let mut buffers: Vec<(String, Vec<u8>)> = Vec::new();
         for artifact in artifacts {
-            if artifact.kind == "audit_log" {
-                let bytes = read_bounded(&artifact.path, DEFAULT_MAX_AUDIT_BYTES.saturating_add(1))
-                    .await
-                    .map_err(|error| {
-                        error!(
-                            analysis_id = %ctx.analysis.id,
-                            kind = %artifact.kind,
-                            error = %error,
-                            "cannot read collected artifact for analysis"
-                        );
-                        OrchestratorError::Handler(format!(
-                            "cannot read collected artifact {}",
-                            artifact.kind
-                        ))
-                    })?;
-                buffers.push((artifact.kind.clone(), bytes));
-            }
+            let limit = match artifact.kind.as_str() {
+                "audit_log" => Some(DEFAULT_MAX_AUDIT_BYTES),
+                "pcap" => Some(DEFAULT_MAX_PCAP_BYTES),
+                "frida_summary" => Some(MAX_FRIDA_SUMMARY_BYTES),
+                _ => None,
+            };
+            let Some(limit) = limit else {
+                continue;
+            };
+            let bytes = read_bounded(&artifact.path, limit.saturating_add(1))
+                .await
+                .map_err(|error| {
+                    error!(
+                        analysis_id = %ctx.analysis.id,
+                        kind = %artifact.kind,
+                        error = %error,
+                        "cannot read collected artifact for analysis"
+                    );
+                    OrchestratorError::Handler(format!(
+                        "cannot read collected artifact {}",
+                        artifact.kind
+                    ))
+                })?;
+            buffers.push((artifact.kind.clone(), bytes));
         }
         let inputs = buffers
             .iter()
@@ -546,6 +657,24 @@ impl SandboxJobHandler {
             )
             .await?;
         report_artifacts.push(process_artifact);
+
+        if !output.network.is_empty() {
+            let network_bytes = serde_json::to_vec_pretty(&output.network).map_err(|error| {
+                error!(error = %error, "cannot serialize network summary");
+                OrchestratorError::Handler("cannot serialize network artifact".into())
+            })?;
+            let network_artifact = self
+                .store_generated_artifact(
+                    ctx,
+                    "network",
+                    Some("application/json"),
+                    &network_bytes,
+                    output.network.truncated,
+                    now,
+                )
+                .await?;
+            report_artifacts.push(network_artifact);
+        }
 
         let report = build_report(ReportInput {
             analysis,

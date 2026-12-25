@@ -32,6 +32,16 @@ per-run `traffic.pcap` without host privileges. A per-run network namespace or
 bridge remains an option for `simulated`/multi-host profiles and can replace the
 backend behind the same policy without enabling NAT.
 
+## Implementation note (M5)
+
+`simulated` is implemented with per-run QEMU `guestfwd` rules from
+`10.0.2.100:80` / `:443` to loopback HTTP/TLS responders started by the
+hypervisor (`argus-hypervisor::simulator`); `restrict=on` remains enabled and no
+NAT or shared bridge exists. The API accepts `network_mode` (`isolated` default,
+`simulated`; `nat` and unknown modes are rejected). Capture uses
+`filter-dump,maxlen=<snaplen>` and a monitor stops the dump object at
+`qemu.capture_max_bytes` with `truncated=true`.
+
 ## Consequences
 
 - Malware cannot reach Internet or host services; tests can prove it.

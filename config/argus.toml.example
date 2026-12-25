@@ -18,12 +18,26 @@ collect_timeout_seconds = 120
 # Default profile for API submissions that do not specify one.
 default_profile = "linux-debian-minimal"
 
+[frida]
+enabled = true
+mode = "detailed" # "summary" or "detailed"
+# api_list_path = "/etc/argus/frida-api-list.json" # defaults to embedded Linux list
+max_records_per_api = 200
+max_total_records = 5000
+max_arg_length = 256
+max_args = 8
+flush_interval_ms = 250
+max_buffered_records = 200
+max_trace_bytes = 8388608
+
 [qemu]
 binary = "qemu-system-x86_64"
 img_binary = "qemu-img"
 qmp_timeout_seconds = 30
 ready_poll_interval_ms = 250
 frida_guest_port = 27042
+capture_snaplen = 256
+capture_max_bytes = 67108864 # 64 MiB per-run PCAP cap
 
 # A profile maps a submission profile name to a guest adapter and golden image.
 # Add new operating systems by adding an adapter implementation and a profile.

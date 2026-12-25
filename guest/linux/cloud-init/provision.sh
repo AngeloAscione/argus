@@ -7,14 +7,14 @@
 # The cidata seed ISO is mounted read-only at /run/argus-prov (or SCRIPT_DIR)
 # and contains:
 #   provision.sh, user-data, meta-data, network-config, payload/
-#   payload/{frida-server,argus-launcher,versions.lock.json,
+#   payload/{frida-server,argus-launcher,argus-pause.so,versions.lock.json,
 #            argus-frida.service,argus.rules,99-argus.conf}
 #
 # Effects:
 #   - installs qemu-guest-agent, auditd, ca-certificates (apt needs build-time
 #     Internet; the runtime VM uses restrict=on and never installs packages)
 #   - creates unprivileged user argus (no sudo, locked password)
-#   - installs /opt/argus/{frida-server,argus-launcher,versions.lock.json}
+#   - installs /opt/argus/{frida-server,argus-launcher,argus-pause.so,versions.lock.json}
 #   - installs argus-frida.service (argus user, listens 0.0.0.0:27042),
 #     auditd rules (keys argus_exec/argus_file/argus_net),
 #     /etc/sysctl.d/99-argus.conf (kernel.yama.ptrace_scope=0)
@@ -129,6 +129,7 @@ for required in \
   "$PAYLOAD_DIR/versions.lock.json" \
   "$PAYLOAD_DIR/frida-server" \
   "$PAYLOAD_DIR/argus-launcher" \
+  "$PAYLOAD_DIR/argus-pause.so" \
   "$PAYLOAD_DIR/argus-frida.service" \
   "$PAYLOAD_DIR/argus.rules" \
   "$PAYLOAD_DIR/99-argus.conf" \
@@ -208,6 +209,7 @@ check_version("qemu.host_version", qemu.get("host_version"))
 artifact_specs = {
     "frida_server": ("frida-server", os.path.join(payload_dir, "frida-server")),
     "argus_launcher": ("argus-launcher", os.path.join(payload_dir, "argus-launcher")),
+    "argus_pause": ("argus-pause.so", os.path.join(payload_dir, "argus-pause.so")),
 }
 for key, (expected_file, path) in artifact_specs.items():
     entry = (lock.get("artifacts") or {}).get(key)
@@ -291,6 +293,7 @@ chmod 0755 "$SAMPLE_PATH"
 install -d -o root -g root -m 0755 "$ARGUS_ROOT"
 install -o root -g root -m 0755 "$PAYLOAD_DIR/frida-server" "$ARGUS_ROOT/frida-server"
 install -o root -g root -m 0755 "$PAYLOAD_DIR/argus-launcher" "$ARGUS_ROOT/argus-launcher"
+install -o root -g root -m 0644 "$PAYLOAD_DIR/argus-pause.so" "$ARGUS_ROOT/argus-pause.so"
 install -o root -g root -m 0644 "$PAYLOAD_DIR/versions.lock.json" "$ARGUS_ROOT/versions.lock.json"
 
 install -d -o root -g root -m 0755 /etc/systemd/system
@@ -571,6 +574,7 @@ marker = {
         "auditd": env["AUDITD_VERSION"],
         "frida_server": lock["artifacts"]["frida_server"]["version"],
         "argus_launcher": lock["artifacts"]["argus_launcher"]["version"],
+        "argus_pause": lock["artifacts"]["argus_pause"]["version"],
     },
     "configs": {
         key: versioned_sha(lock["configs"][key])
@@ -586,6 +590,7 @@ marker = {
     },
     "launcher": {
         "path": "/opt/argus/argus-launcher",
+        "pause_shim": "/opt/argus/argus-pause.so",
         "run_dir": "/var/lib/argus/run",
         "job_file": "/var/lib/argus/run/job.json",
         "started_file": "/var/lib/argus/run/started.json",
@@ -635,6 +640,7 @@ log "Image marker written: image_id=$IMAGE_ID lock_sha256=$LOCK_SHA"
 # --- 13. In-guest readiness verification -----------------------------------
 [ -x "$ARGUS_ROOT/argus-launcher" ] || fail "$ARGUS_ROOT/argus-launcher is not executable"
 [ -x "$ARGUS_ROOT/frida-server" ] || fail "$ARGUS_ROOT/frida-server is not executable"
+[ -r "$ARGUS_ROOT/argus-pause.so" ] || fail "$ARGUS_ROOT/argus-pause.so is not readable"
 run_logged "argus-launcher --version as argus" \
   runuser -u argus -- "$ARGUS_ROOT/argus-launcher" --version
 run_logged "test -x sample placeholder as argus" runuser -u argus -- /usr/bin/test -x "$SAMPLE_PATH"

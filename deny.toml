@@ -21,6 +21,7 @@ allow = [
     "PostgreSQL",
     "Unicode-3.0",
     "Unlicense",
+    "wxWindows",
     "Zlib",
 ]
 confidence-threshold = 0.93

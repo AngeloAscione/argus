@@ -50,7 +50,7 @@ Il software host è scritto in **Rust**. Il guest Windows utilizza componenti di
 
 ## Stato del progetto
 
-Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4 — Hypervisor, Golden Image e worker reale**).
+Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4/M5 — Hypervisor, Golden Image, worker reale, rete/Frida**).
 
 | Milestone | Contenuto | Stato |
 |---|---|---|
@@ -59,7 +59,7 @@ Versione corrente: **0.1.0** (pre-alpha, milestone **M2/M3/M4 — Hypervisor, Go
 | M2 | Hypervisor QEMU/KVM con `GuestAdapter` estensibile (Linux/Windows), overlay, QMP/QGA, rete isolata, cleanup, reconciler | Base pronta e verificata su KVM/QEMU locale |
 | M3 | Golden Image: Linux Debian 12 minimal (primaria) + Windows pipeline (secondaria) | Linux: pipeline, build, smoke test ed E2E verificati su host KVM; Windows: pipeline pronta, build su host laboratorio |
 | M4 | Analisi E2E benigna con artefatti e report; worker reale | Operativo: worker QEMU, collector auditd, process tree, report/artifact API; E2E Linux verificato |
-| M5 | Cattura rete e trace Frida dettagliate | Pianificato |
+| M5 | Cattura rete e trace Frida dettagliate | Operativo: `network_mode=simulated` loopback, parser PCAP bounded, Frida trace dettagliata con limiti; E2E Linux verificato |
 | M6 | Correlazione, regole, IOC, ATT&CK, STIX | Pianificato |
 | M7 | Auth, UI, metriche, packaging, security review, release | Pianificato |
 
@@ -85,7 +85,7 @@ flowchart LR
 
 - **Control plane:** `argus-api` valida, salva il campione, accoda e serve stato/report.
 - **Data plane:** `argus-worker` possiede VM, rete, collector e cleanup.
-- **Report:** l'API espone `GET /api/v1/analyses/{id}/report`, `/artifacts` e `/artifacts/{kind}` dopo la finalizzazione.
+- **Report e trace:** l'API espone `GET /api/v1/analyses/{id}/report`, `/artifacts` e `/artifacts/{kind}` dopo la finalizzazione (`events`, `network`, `frida_trace`, `frida_summary`, `pcap`, `audit_log`, `report`).
 - **Fonte di verità:** PostgreSQL; i blob stanno in un object store content-addressed.
 - **Confini:** QEMU/KVM e virtio separano guest e host; QMP/QGA/launcher sono canali controllati; ogni run ha rete e overlay dedicati.
 

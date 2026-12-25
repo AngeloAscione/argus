@@ -8,6 +8,8 @@
 use argus_collectors::audit::{
     AuditLog, AuditRecord, DEFAULT_MAX_AUDIT_BYTES, DEFAULT_MAX_AUDIT_RECORDS, parse_audit_log,
 };
+use argus_collectors::frida::FridaTraceSummary;
+use argus_collectors::pcap::{DEFAULT_MAX_PCAP_PACKETS, PcapSummary, parse_pcap};
 use argus_domain::SampleSha256;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -42,6 +44,9 @@ pub struct BehaviorEvent {
     pub path: Option<String>,
     /// Success flag when reported.
     pub success: Option<bool>,
+    /// Additional normalized key/value details (network fields, ...).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub details: BTreeMap<String, String>,
 }
 
 /// One process observed through an `execve`/`execveat` audit event.
@@ -106,8 +111,10 @@ pub struct AnalysisOutput {
     pub process_tree: Vec<ProcessNode>,
     /// Deduplicated indicators.
     pub iocs: Vec<Indicator>,
-    /// Number of observed API calls (Frida is implemented in M5).
+    /// Number of observed API calls (from the Frida summary when present).
     pub api_call_count: u64,
+    /// Parsed network flows and application records.
+    pub network: PcapSummary,
     /// True if a parser hit a configured bound.
     pub truncated: bool,
 }
@@ -139,16 +146,30 @@ pub fn analyze_artifacts(
     });
 
     for artifact in artifacts {
-        if artifact.kind != "audit_log" {
-            continue;
+        match artifact.kind {
+            "audit_log" => {
+                let audit = parse_audit_log(
+                    artifact.bytes,
+                    DEFAULT_MAX_AUDIT_BYTES,
+                    DEFAULT_MAX_AUDIT_RECORDS,
+                );
+                output.truncated |= audit.truncated;
+                extend_from_audit(&audit, &mut output);
+            }
+            "pcap" => {
+                let summary = parse_pcap(artifact.bytes, DEFAULT_MAX_PCAP_PACKETS);
+                output.truncated |= summary.truncated;
+                extend_from_pcap(&summary, &mut output);
+                output.network = summary;
+            }
+            "frida_summary" => {
+                if let Ok(summary) = serde_json::from_slice::<FridaTraceSummary>(artifact.bytes) {
+                    output.api_call_count = output.api_call_count.max(summary.total_calls);
+                    output.truncated |= summary.truncated;
+                }
+            }
+            _ => {}
         }
-        let audit = parse_audit_log(
-            artifact.bytes,
-            DEFAULT_MAX_AUDIT_BYTES,
-            DEFAULT_MAX_AUDIT_RECORDS,
-        );
-        output.truncated |= audit.truncated;
-        extend_from_audit(&audit, &mut output);
     }
 
     output.events.sort_by(|left, right| {
@@ -235,6 +256,7 @@ fn extend_from_audit(audit: &AuditLog, output: &mut AnalysisOutput) {
             args: args.clone(),
             path,
             success,
+            details: BTreeMap::new(),
         };
         output.events.push(event);
 
@@ -266,6 +288,96 @@ fn extend_from_audit(audit: &AuditLog, output: &mut AnalysisOutput) {
                 started_at: syscall.timestamp,
             });
         }
+    }
+}
+
+fn extend_from_pcap(summary: &PcapSummary, output: &mut AnalysisOutput) {
+    for dns in &summary.dns {
+        let mut details = BTreeMap::new();
+        details.insert("domain".into(), dns.query.clone());
+        details.insert("qtype".into(), dns.qtype.to_string());
+        details.insert("is_response".into(), dns.is_response.to_string());
+        if let Some(rcode) = dns.rcode {
+            details.insert("rcode".into(), rcode.to_string());
+        }
+        details.insert("src_ip".into(), dns.src_ip.clone());
+        details.insert("dst_ip".into(), dns.dst_ip.clone());
+        output.events.push(BehaviorEvent {
+            id: format!(
+                "network:dns:{}:{}",
+                dns.timestamp.unix_timestamp_nanos(),
+                output.events.len()
+            ),
+            timestamp: dns.timestamp,
+            source: "network".into(),
+            category: "dns".into(),
+            key: None,
+            pid: None,
+            ppid: None,
+            uid: None,
+            exe: None,
+            args: Vec::new(),
+            path: Some(dns.query.clone()),
+            success: Some(!dns.is_response || dns.rcode == Some(0)),
+            details,
+        });
+    }
+    for http in &summary.http {
+        let mut details = BTreeMap::new();
+        details.insert("method".into(), http.method.clone());
+        details.insert("uri".into(), http.uri.clone());
+        if let Some(host) = &http.host {
+            details.insert("host".into(), host.clone());
+        }
+        if let Some(agent) = &http.user_agent {
+            details.insert("user_agent".into(), agent.clone());
+        }
+        details.insert("src_ip".into(), http.src_ip.clone());
+        details.insert("dst_ip".into(), http.dst_ip.clone());
+        output.events.push(BehaviorEvent {
+            id: format!(
+                "network:http:{}:{}",
+                http.timestamp.unix_timestamp_nanos(),
+                output.events.len()
+            ),
+            timestamp: http.timestamp,
+            source: "network".into(),
+            category: "http".into(),
+            key: None,
+            pid: None,
+            ppid: None,
+            uid: None,
+            exe: None,
+            args: Vec::new(),
+            path: Some(http.uri.clone()),
+            success: Some(true),
+            details,
+        });
+    }
+    for tls in &summary.tls {
+        let mut details = BTreeMap::new();
+        details.insert("sni".into(), tls.sni.clone());
+        details.insert("src_ip".into(), tls.src_ip.clone());
+        details.insert("dst_ip".into(), tls.dst_ip.clone());
+        output.events.push(BehaviorEvent {
+            id: format!(
+                "network:tls:{}:{}",
+                tls.timestamp.unix_timestamp_nanos(),
+                output.events.len()
+            ),
+            timestamp: tls.timestamp,
+            source: "network".into(),
+            category: "tls".into(),
+            key: None,
+            pid: None,
+            ppid: None,
+            uid: None,
+            exe: None,
+            args: Vec::new(),
+            path: Some(tls.sni.clone()),
+            success: Some(true),
+            details,
+        });
     }
 }
 

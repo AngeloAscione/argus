@@ -44,6 +44,26 @@ pub const DEFAULT_QMP_TIMEOUT_SECONDS: u64 = 30;
 pub const DEFAULT_READY_POLL_INTERVAL_MS: u64 = 250;
 /// Default guest Frida server port.
 pub const DEFAULT_FRIDA_GUEST_PORT: u16 = 27042;
+/// Default Frida trace mode.
+pub const DEFAULT_FRIDA_MODE: &str = "detailed";
+/// Default Frida records retained per API.
+pub const DEFAULT_FRIDA_MAX_RECORDS_PER_API: u64 = 200;
+/// Default Frida records retained per run.
+pub const DEFAULT_FRIDA_MAX_TOTAL_RECORDS: u64 = 5_000;
+/// Default Frida argument length cap.
+pub const DEFAULT_FRIDA_MAX_ARG_LENGTH: usize = 256;
+/// Default Frida argument count cap.
+pub const DEFAULT_FRIDA_MAX_ARGS: usize = 8;
+/// Default Frida flush interval in milliseconds.
+pub const DEFAULT_FRIDA_FLUSH_INTERVAL_MS: u64 = 250;
+/// Default Frida guest buffer size.
+pub const DEFAULT_FRIDA_MAX_BUFFERED_RECORDS: usize = 200;
+/// Default Frida trace artifact byte cap.
+pub const DEFAULT_FRIDA_MAX_TRACE_BYTES: u64 = 8 * 1024 * 1024;
+/// Default per-packet capture snaplen.
+pub const DEFAULT_CAPTURE_SNAPLEN: u32 = 256;
+/// Default per-run PCAP byte cap.
+pub const DEFAULT_CAPTURE_MAX_BYTES: u64 = 64 * 1024 * 1024;
 /// Default profile used when a submission does not select one.
 pub const DEFAULT_DEFAULT_PROFILE: &str = "linux-debian-minimal";
 /// Default Linux guest profile name.
@@ -193,8 +213,102 @@ pub struct QemuConfig {
     pub ready_poll_interval_ms: u64,
     /// Guest Frida server port.
     pub frida_guest_port: u16,
+    /// Per-packet capture snaplen passed to QEMU filter-dump.
+    pub capture_snaplen: u32,
+    /// Per-run PCAP cap in bytes; capture stops when exceeded.
+    pub capture_max_bytes: u64,
     /// Named guest profiles. Each profile selects an adapter and golden image.
     pub profiles: BTreeMap<String, GuestProfileConfig>,
+}
+
+/// Host-side Frida trace configuration.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FridaConfig {
+    /// Enable spawn-before-resume Frida tracing.
+    pub enabled: bool,
+    /// Trace mode: `summary` or `detailed`.
+    pub mode: String,
+    /// Optional path to an API list JSON; defaults to the embedded Linux list.
+    pub api_list_path: Option<PathBuf>,
+    /// Maximum recorded calls per API.
+    pub max_records_per_api: u64,
+    /// Maximum recorded calls per run.
+    pub max_total_records: u64,
+    /// Maximum characters per argument.
+    pub max_arg_length: usize,
+    /// Maximum arguments per call.
+    pub max_args: usize,
+    /// Script batch flush interval.
+    pub flush_interval_ms: u64,
+    /// Maximum buffered records before a guest flush.
+    pub max_buffered_records: usize,
+    /// Maximum trace artifact size in bytes.
+    pub max_trace_bytes: u64,
+}
+
+impl Default for FridaConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: DEFAULT_FRIDA_MODE.into(),
+            api_list_path: None,
+            max_records_per_api: DEFAULT_FRIDA_MAX_RECORDS_PER_API,
+            max_total_records: DEFAULT_FRIDA_MAX_TOTAL_RECORDS,
+            max_arg_length: DEFAULT_FRIDA_MAX_ARG_LENGTH,
+            max_args: DEFAULT_FRIDA_MAX_ARGS,
+            flush_interval_ms: DEFAULT_FRIDA_FLUSH_INTERVAL_MS,
+            max_buffered_records: DEFAULT_FRIDA_MAX_BUFFERED_RECORDS,
+            max_trace_bytes: DEFAULT_FRIDA_MAX_TRACE_BYTES,
+        }
+    }
+}
+
+impl FridaConfig {
+    /// Validates Frida trace settings.
+    pub fn validate(&self) -> Result<(), ConfigError> {
+        if self.mode != "summary" && self.mode != "detailed" {
+            return Err(ConfigError::Invalid(
+                "frida.mode must be 'summary' or 'detailed'".into(),
+            ));
+        }
+        if self.max_records_per_api == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_records_per_api must be greater than zero".into(),
+            ));
+        }
+        if self.max_total_records == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_total_records must be greater than zero".into(),
+            ));
+        }
+        if self.max_arg_length == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_arg_length must be greater than zero".into(),
+            ));
+        }
+        if self.max_args == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_args must be greater than zero".into(),
+            ));
+        }
+        if self.flush_interval_ms == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.flush_interval_ms must be greater than zero".into(),
+            ));
+        }
+        if self.max_buffered_records == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_buffered_records must be greater than zero".into(),
+            ));
+        }
+        if self.max_trace_bytes == 0 {
+            return Err(ConfigError::Invalid(
+                "frida.max_trace_bytes must be greater than zero".into(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Default for QemuConfig {
@@ -205,6 +319,8 @@ impl Default for QemuConfig {
             qmp_timeout_seconds: DEFAULT_QMP_TIMEOUT_SECONDS,
             ready_poll_interval_ms: DEFAULT_READY_POLL_INTERVAL_MS,
             frida_guest_port: DEFAULT_FRIDA_GUEST_PORT,
+            capture_snaplen: DEFAULT_CAPTURE_SNAPLEN,
+            capture_max_bytes: DEFAULT_CAPTURE_MAX_BYTES,
             profiles: default_profiles(),
         }
     }
@@ -234,6 +350,16 @@ impl QemuConfig {
         if self.frida_guest_port == 0 {
             return Err(ConfigError::Invalid(
                 "qemu.frida_guest_port must be greater than zero".into(),
+            ));
+        }
+        if !(64..=65_535).contains(&self.capture_snaplen) {
+            return Err(ConfigError::Invalid(
+                "qemu.capture_snaplen must be between 64 and 65535".into(),
+            ));
+        }
+        if self.capture_max_bytes == 0 {
+            return Err(ConfigError::Invalid(
+                "qemu.capture_max_bytes must be greater than zero".into(),
             ));
         }
         if self.profiles.is_empty() {
@@ -286,6 +412,8 @@ pub struct ArgusConfig {
     pub collect_timeout_seconds: u64,
     /// Profile selected when an API submission does not specify one.
     pub default_profile: String,
+    /// Frida trace configuration.
+    pub frida: FridaConfig,
     /// QEMU/KVM hypervisor configuration.
     pub qemu: QemuConfig,
 }
@@ -305,6 +433,7 @@ impl Default for ArgusConfig {
             boot_timeout_seconds: DEFAULT_BOOT_TIMEOUT_SECONDS,
             collect_timeout_seconds: DEFAULT_COLLECT_TIMEOUT_SECONDS,
             default_profile: DEFAULT_DEFAULT_PROFILE.into(),
+            frida: FridaConfig::default(),
             qemu: QemuConfig::default(),
         }
     }
@@ -385,6 +514,19 @@ impl ArgusConfig {
         }
         if let Some(value) = env_value("ARGUS_DEFAULT_PROFILE")? {
             self.default_profile = value;
+        }
+        if let Some(value) = env_parse("ARGUS_FRIDA_ENABLED")? {
+            self.frida.enabled = value;
+        }
+        if let Some(value) = env_value("ARGUS_FRIDA_MODE")? {
+            self.frida.mode = value;
+        }
+        if let Some(value) = env_value("ARGUS_FRIDA_API_LIST")? {
+            self.frida.api_list_path = if value.is_empty() {
+                None
+            } else {
+                Some(PathBuf::from(value))
+            };
         }
         if let Some(value) = env_value("ARGUS_QEMU_BINARY")? {
             self.qemu.binary = PathBuf::from(value);
@@ -469,6 +611,7 @@ impl ArgusConfig {
                 "boot_timeout_seconds must be greater than zero".into(),
             ));
         }
+        self.frida.validate()?;
         if self.collect_timeout_seconds == 0 {
             return Err(ConfigError::Invalid(
                 "collect_timeout_seconds must be greater than zero".into(),
@@ -599,6 +742,35 @@ mod tests {
         assert_eq!(linux.vcpus, 4);
         assert_eq!(linux.golden_image, PathBuf::from("/tmp/linux.qcow2"));
         assert_eq!(config.default_profile, DEFAULT_PROFILE_LINUX);
+    }
+
+    #[test]
+    fn frida_and_capture_sections_validate() {
+        let defaults = ArgusConfig::default();
+        assert!(defaults.frida.enabled);
+        assert_eq!(defaults.frida.mode, DEFAULT_FRIDA_MODE);
+        assert_eq!(defaults.qemu.capture_snaplen, DEFAULT_CAPTURE_SNAPLEN);
+        assert_eq!(defaults.qemu.capture_max_bytes, DEFAULT_CAPTURE_MAX_BYTES);
+
+        let config = ArgusConfig::load_from_str(
+            "[frida]\nenabled = false\nmode = \"summary\"\nmax_total_records = 10\n\n\
+             [qemu]\ncapture_snaplen = 128\ncapture_max_bytes = 4096\n",
+        )
+        .expect("valid config");
+        assert!(!config.frida.enabled);
+        assert_eq!(config.frida.mode, "summary");
+        assert_eq!(config.frida.max_total_records, 10);
+        assert_eq!(config.qemu.capture_snaplen, 128);
+        assert_eq!(config.qemu.capture_max_bytes, 4096);
+
+        assert!(matches!(
+            ArgusConfig::load_from_str("[frida]\nmode = \"verbose\"\n"),
+            Err(ConfigError::Invalid(_))
+        ));
+        assert!(matches!(
+            ArgusConfig::load_from_str("[qemu]\ncapture_snaplen = 32\n"),
+            Err(ConfigError::Invalid(_))
+        ));
     }
 
     #[test]

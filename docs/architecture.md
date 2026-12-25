@@ -118,11 +118,14 @@ a sample that may already have run is never silently retried.
   implementing `GuestAdapter` and registering a module/profile; external
   adapters can be injected with `QemuHypervisor::with_adapters`. See
   [`adr/0008-guest-adapters.md`](adr/0008-guest-adapters.md).
-- **Network:** M2 uses QEMU user-mode networking with `restrict=on`
+- **Network:** QEMU user-mode networking uses `restrict=on`
   (`-netdev user,id=argusnet,restrict=on,...`), which blocks guest→host and
-  guest→Internet traffic. The only explicit forwarding rule is
-  `hostfwd=tcp:127.0.0.1:<ephemeral>-:27042` for the guest Frida server. Traffic
-  is captured by QEMU `filter-dump` into the per-run `traffic.pcap`.
+  guest→Internet traffic. Explicit forwarding rules are limited to
+  `hostfwd=tcp:127.0.0.1:<ephemeral>-:27042` for the guest Frida server and,
+  when `network_mode=simulated`, per-run `guestfwd` rules to loopback-only Rust
+  HTTP/TLS responders (`10.0.2.100:80/443`). Traffic is captured by QEMU
+  `filter-dump` with configurable snaplen and byte cap into `traffic.pcap`;
+  the cap stops capture via QMP and marks the artifact truncated.
 - **Guest I/O:** QEMU Guest Agent over virtio-serial for service operations,
   exposed to adapters through the minimal `GuestSession` interface. The sample
   is never executed directly by QGA.
@@ -138,7 +141,15 @@ a sample that may already have run is never silently retried.
     scheduled task running as the standard `argus` user; the same
     job/started/resume/result handshake applies, and Sysmon EVTX is collected.
 - **Frida:** same non-privileged guest user as the sample; host reaches port
-  27042 only through the per-run loopback forwarding rule.
+  27042 only through the per-run loopback forwarding rule. `argus-frida`
+  attaches while the sample is paused before `main` (Linux `argus-pause.so`
+  LD_PRELOAD constructor socketpair handshake), loads the versioned trace
+  script, waits for its ready event, then worker writes `resume.flag`. The
+  launcher forwards the resume byte and the sample continues its real `main`. Detailed batches are bounded by per-API/global/byte limits and
+  persisted as `frida_trace` NDJSON plus `frida_summary` JSON.
+- **Network analysis:** `argus-collectors::pcap` parses bounded PCAP into
+  flows, DNS query/response, HTTP Host/URI/User-Agent, and TLS SNI; normalized
+  network events enter `events.ndjson` and the parsed summary is `network.json`.
 - **Golden image:** immutable backing file, integrity checked before use, manifest
   recorded in every report; the adapter image marker (`/var/lib/argus/image-id.txt`
   on Linux, `C:\ProgramData\ARGUS\image-id.txt` on Windows) is checked during
@@ -158,7 +169,9 @@ snaplen cap, and is always terminated by a cleanup guard.
 ## Data contracts
 
 - **Report:** `argus-report` schema `1.0`, bounded summary + IOC + findings +
-  artifact refs + provenance. Full events are NDJSON artifacts.
+  process tree + artifact refs + provenance. Full events, Frida trace, and
+  network summary are separate artifacts (`events`, `frida_trace`,
+  `frida_summary`, `network`, `pcap`, `audit_log`, `report`).
 - **Artifacts:** immutable after finalization; SHA-256 + size + content type;
   content-addressed storage; no filesystem path exposed through the API.
 - **Provenance:** image ID/hash, config hash (redacted), tool versions, timestamps,

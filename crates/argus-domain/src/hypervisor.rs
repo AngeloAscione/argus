@@ -18,6 +18,8 @@ pub struct VmHandle {
     pub run_dir: PathBuf,
     /// Host loopback port forwarded to the guest Frida server.
     pub host_frida_port: u16,
+    /// Requested per-run network mode (`isolated` or `simulated`).
+    pub network_mode: String,
 }
 
 /// Identity reported by the guest after readiness checks.

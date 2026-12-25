@@ -1,0 +1,32 @@
+{
+  "schema_version": "1.0",
+  "apis": [
+    {"id": "libc.open", "module": null, "symbol": "open", "category": "file", "arg_types": ["cstring", "int", "int"]},
+    {"id": "libc.open64", "module": null, "symbol": "open64", "category": "file", "arg_types": ["cstring", "int", "int"]},
+    {"id": "libc.openat", "module": null, "symbol": "openat", "category": "file", "arg_types": ["int", "cstring", "int", "int"]},
+    {"id": "libc.openat64", "module": null, "symbol": "openat64", "category": "file", "arg_types": ["int", "cstring", "int", "int"]},
+    {"id": "libc.creat", "module": null, "symbol": "creat", "category": "file", "arg_types": ["cstring", "uint"]},
+    {"id": "libc.unlink", "module": null, "symbol": "unlink", "category": "file", "arg_types": ["cstring"]},
+    {"id": "libc.unlinkat", "module": null, "symbol": "unlinkat", "category": "file", "arg_types": ["int", "cstring", "int"]},
+    {"id": "libc.rename", "module": null, "symbol": "rename", "category": "file", "arg_types": ["cstring", "cstring"]},
+    {"id": "libc.renameat", "module": null, "symbol": "renameat", "category": "file", "arg_types": ["int", "cstring", "int", "cstring"]},
+    {"id": "libc.chmod", "module": null, "symbol": "chmod", "category": "file", "arg_types": ["cstring", "uint"]},
+    {"id": "libc.fchmod", "module": null, "symbol": "fchmod", "category": "file", "arg_types": ["int", "uint"]},
+    {"id": "libc.mkdir", "module": null, "symbol": "mkdir", "category": "file", "arg_types": ["cstring", "uint"]},
+    {"id": "libc.rmdir", "module": null, "symbol": "rmdir", "category": "file", "arg_types": ["cstring"]},
+    {"id": "libc.fopen", "module": null, "symbol": "fopen", "category": "file", "arg_types": ["cstring", "cstring"]},
+    {"id": "libc.execve", "module": null, "symbol": "execve", "category": "process", "record_on_enter": true, "arg_types": ["cstring", "pointer", "pointer"]},
+    {"id": "libc.execvp", "module": null, "symbol": "execvp", "category": "process", "record_on_enter": true, "arg_types": ["cstring", "pointer"]},
+    {"id": "libc.system", "module": null, "symbol": "system", "category": "process", "arg_types": ["cstring"]},
+    {"id": "libc.popen", "module": null, "symbol": "popen", "category": "process", "arg_types": ["cstring", "cstring"]},
+    {"id": "libc.fork", "module": null, "symbol": "fork", "category": "process", "arg_types": []},
+    {"id": "libc.socket", "module": null, "symbol": "socket", "category": "network", "arg_types": ["int", "int", "int"]},
+    {"id": "libc.connect", "module": null, "symbol": "connect", "category": "network", "arg_types": ["int", "pointer", "uint"]},
+    {"id": "libc.sendto", "module": null, "symbol": "sendto", "category": "network", "arg_types": ["int", "pointer", "uint", "int", "pointer", "uint"]},
+    {"id": "libc.recvfrom", "module": null, "symbol": "recvfrom", "category": "network", "arg_types": ["int", "pointer", "uint", "int", "pointer", "pointer"]},
+    {"id": "libc.getaddrinfo", "module": null, "symbol": "getaddrinfo", "category": "network", "record_on_enter": true, "arg_types": ["cstring", "cstring", "pointer", "pointer"]},
+    {"id": "libc.gethostbyname", "module": null, "symbol": "gethostbyname", "category": "network", "arg_types": ["cstring"]},
+    {"id": "libc.ptrace", "module": null, "symbol": "ptrace", "category": "anti_analysis", "arg_types": ["uint", "int", "pointer", "pointer"]},
+    {"id": "libc.prctl", "module": null, "symbol": "prctl", "category": "process", "arg_types": ["int", "uint", "uint", "uint", "uint"]}
+  ]
+}

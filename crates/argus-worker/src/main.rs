@@ -1,5 +1,7 @@
+use argus_collectors::frida::{FridaCollector, FridaLimits};
 use argus_config::ArgusConfig;
 use argus_domain::{AnalysisRepository, BlobStore};
+use argus_frida::FridaClient;
 use argus_hypervisor::QemuHypervisor;
 use argus_store::{LocalBlobStore, PostgresStore};
 use argus_worker::{SandboxJobHandler, SandboxSettings, Worker, WorkerSettings};
@@ -45,12 +47,31 @@ async fn main() -> Result<(), Box<dyn Error>> {
         info!(cleaned, "reconciled orphan QEMU runs at startup");
     }
 
+    let frida = if config.frida.enabled {
+        let limits = FridaLimits {
+            max_records_per_api: config.frida.max_records_per_api,
+            max_total_records: config.frida.max_total_records,
+            max_arg_length: config.frida.max_arg_length,
+            max_args: config.frida.max_args,
+            flush_interval_ms: config.frida.flush_interval_ms,
+            max_buffered_records: config.frida.max_buffered_records,
+            max_trace_bytes: config.frida.max_trace_bytes,
+        };
+        let client = match &config.frida.api_list_path {
+            Some(path) => FridaClient::from_api_list_file(&config.frida.mode, limits, path),
+            None => FridaClient::from_embedded(&config.frida.mode, limits),
+        }
+        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        info!(mode = %config.frida.mode, "frida tracing enabled");
+        Some(Arc::new(client) as Arc<dyn FridaCollector>)
+    } else {
+        info!("frida tracing disabled");
+        None
+    };
     let sandbox_settings = SandboxSettings::from_config(&config)?;
-    let handler = Arc::new(SandboxJobHandler::new(
-        hypervisor.clone(),
-        blobs,
-        sandbox_settings,
-    ));
+    let handler = Arc::new(
+        SandboxJobHandler::new(hypervisor.clone(), blobs, sandbox_settings).with_frida(frida),
+    );
     let worker = Worker::new(
         repository.clone(),
         handler,

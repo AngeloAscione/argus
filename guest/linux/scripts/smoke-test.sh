@@ -326,6 +326,7 @@ check "auditd.service active" systemctl is-active --quiet auditd.service
 check "auditd.service enabled" systemctl is-enabled --quiet auditd.service
 check "/opt/argus/frida-server executable" /usr/bin/test -x /opt/argus/frida-server
 check "/opt/argus/argus-launcher executable" /usr/bin/test -x /opt/argus/argus-launcher
+check "/opt/argus/argus-pause.so readable" /usr/bin/test -r /opt/argus/argus-pause.so
 check "versions.lock.json installed" /usr/bin/test -s /opt/argus/versions.lock.json
 
 if [ -x /opt/argus/argus-launcher ] && /usr/sbin/runuser -u argus -- /opt/argus/argus-launcher --version 2>/dev/null | grep -q '^argus-launcher '; then

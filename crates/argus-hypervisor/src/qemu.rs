@@ -1,28 +1,34 @@
 use crate::guest::{GuestAdapter, LinuxGuest, WindowsGuest};
 use crate::qga::QgaClient;
 use crate::qmp::QmpClient;
+use crate::simulator::{SimulatorHandle, SimulatorPorts};
 use argus_config::{GuestProfileConfig, QemuConfig};
 use argus_domain::{
     Analysis, CollectedArtifact, ExecutionReceipt, GuestIdentity, Hypervisor, HypervisorError,
     SampleLaunch, SampleSha256, VmHandle,
 };
 use async_trait::async_trait;
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tokio::process::{Child, Command};
 use tokio::sync::Mutex;
-use tokio::time::{Instant, sleep, timeout};
+use tokio::task::JoinHandle;
+use tokio::time::{Instant, MissedTickBehavior, interval, sleep, timeout};
 use tracing::{info, warn};
 
 struct ManagedVm {
     child: Child,
     run_dir: PathBuf,
+    simulator: Option<SimulatorHandle>,
+    capture_truncated: Arc<AtomicBool>,
+    capture_monitor: Option<JoinHandle<()>>,
 }
 
 struct RunPaths {
@@ -233,6 +239,12 @@ impl Hypervisor for QemuHypervisor {
     async fn provision(&self, analysis: &Analysis) -> Result<VmHandle, HypervisorError> {
         let profile = self.profile_config(&analysis.profile)?;
         let _adapter = self.adapter_for(&analysis.profile)?;
+        if analysis.network_mode != "isolated" && analysis.network_mode != "simulated" {
+            return Err(HypervisorError::Config(format!(
+                "unsupported network_mode '{}'",
+                analysis.network_mode
+            )));
+        }
         let runs_root = self.runs_root();
         tokio::fs::create_dir_all(&runs_root)
             .await
@@ -289,6 +301,7 @@ impl Hypervisor for QemuHypervisor {
             run_key,
             run_dir,
             host_frida_port,
+            network_mode: analysis.network_mode.clone(),
         })
     }
 
@@ -312,7 +325,21 @@ impl Hypervisor for QemuHypervisor {
             }
         }
 
-        let args = build_qemu_args(&self.config, profile, vm, &adapter.extra_qemu_args());
+        let simulator = if vm.network_mode == "simulated" {
+            Some(SimulatorHandle::start().await.map_err(|error| {
+                HypervisorError::Io(format!("cannot start network simulator: {error}"))
+            })?)
+        } else {
+            None
+        };
+        let simulator_ports = simulator.as_ref().map(SimulatorHandle::ports);
+        let args = build_qemu_args(
+            &self.config,
+            profile,
+            vm,
+            &adapter.extra_qemu_args(),
+            simulator_ports,
+        );
         let stderr_file = fs::File::create(&paths.stderr_log).map_err(|error| {
             HypervisorError::Io(format!("cannot create qemu stderr log: {error}"))
         })?;
@@ -346,12 +373,22 @@ impl Hypervisor for QemuHypervisor {
             return Err(error);
         }
 
+        let capture_truncated = Arc::new(AtomicBool::new(false));
+        let capture_monitor = spawn_capture_monitor(
+            paths.qmp_socket.clone(),
+            paths.pcap.clone(),
+            self.config.capture_max_bytes,
+            capture_truncated.clone(),
+        );
         let mut active = self.active.lock().await;
         active.insert(
             vm.run_key.clone(),
             ManagedVm {
                 child,
                 run_dir: vm.run_dir.clone(),
+                simulator,
+                capture_truncated,
+                capture_monitor: Some(capture_monitor),
             },
         );
         info!(
@@ -445,12 +482,26 @@ impl Hypervisor for QemuHypervisor {
         let adapter = self.adapter_for(&vm.profile)?;
         let mut qga = self.connect_qga(&paths.qga_socket).await?;
         let mut artifacts = adapter.collect(&mut qga, &vm.run_dir).await?;
+        let capture_flag = {
+            let active = self.active.lock().await;
+            active
+                .get(&vm.run_key)
+                .map(|managed| managed.capture_truncated.clone())
+        };
         if paths.pcap.is_file() {
+            let mut truncated = capture_flag
+                .as_ref()
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            if let Ok(metadata) = tokio::fs::metadata(&paths.pcap).await
+                && metadata.len() >= self.config.capture_max_bytes
+            {
+                truncated = true;
+            }
             artifacts.push(CollectedArtifact {
                 kind: "pcap".into(),
                 path: paths.pcap,
                 content_type: Some("application/vnd.tcpdump.pcap".into()),
-                truncated: false,
+                truncated,
             });
         }
         Ok(artifacts)
@@ -458,9 +509,18 @@ impl Hypervisor for QemuHypervisor {
 
     async fn cleanup(&self, vm: &VmHandle) -> Result<(), HypervisorError> {
         let paths = self.ensure_run_dir(vm)?;
-        let child = {
+        let managed = {
             let mut active = self.active.lock().await;
-            active.remove(&vm.run_key).map(|vm| vm.child)
+            active.remove(&vm.run_key)
+        };
+        let child = if let Some(managed) = managed {
+            if let Some(monitor) = managed.capture_monitor {
+                monitor.abort();
+            }
+            drop(managed.simulator);
+            Some(managed.child)
+        } else {
+            None
         };
 
         if paths.qmp_socket.exists()
@@ -502,13 +562,61 @@ impl Hypervisor for QemuHypervisor {
     }
 }
 
+fn spawn_capture_monitor(
+    qmp_socket: PathBuf,
+    pcap: PathBuf,
+    max_bytes: u64,
+    truncated: Arc<AtomicBool>,
+) -> JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut ticker = interval(Duration::from_millis(100));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        loop {
+            ticker.tick().await;
+            let length = tokio::fs::metadata(&pcap)
+                .await
+                .map(|metadata| metadata.len())
+                .unwrap_or(0);
+            if length < max_bytes {
+                continue;
+            }
+            truncated.store(true, Ordering::Relaxed);
+            if let Ok(mut qmp) = QmpClient::connect(&qmp_socket, Duration::from_secs(2)).await {
+                let _ = qmp.negotiate().await;
+                if let Err(error) = qmp
+                    .command("object-del", Some(json!({ "id": "argusdump" })))
+                    .await
+                {
+                    warn!(error = %error, "cannot stop QEMU filter-dump at capture cap");
+                }
+            }
+            break;
+        }
+    })
+}
+
 fn build_qemu_args(
     config: &QemuConfig,
     profile: &GuestProfileConfig,
     vm: &VmHandle,
     extra_args: &[String],
+    simulator_ports: Option<SimulatorPorts>,
 ) -> Vec<String> {
     let paths = RunPaths::new(&vm.run_dir);
+    let mut netdev = format!(
+        "user,id=argusnet,restrict=on,hostfwd=tcp:127.0.0.1:{}-:{}",
+        vm.host_frida_port, config.frida_guest_port
+    );
+    if let Some(ports) = simulator_ports {
+        netdev.push_str(&format!(
+            ",guestfwd=tcp:10.0.2.100:80-tcp:127.0.0.1:{}",
+            ports.http
+        ));
+        netdev.push_str(&format!(
+            ",guestfwd=tcp:10.0.2.100:443-tcp:127.0.0.1:{}",
+            ports.tls
+        ));
+    }
     let mut args = vec![
         "-name".into(),
         format!("argus-{}", vm.run_key),
@@ -523,16 +631,14 @@ fn build_qemu_args(
         "-drive".into(),
         format!("file={},if=virtio,format=qcow2", paths.overlay.display()),
         "-netdev".into(),
-        format!(
-            "user,id=argusnet,restrict=on,hostfwd=tcp:127.0.0.1:{}-:{}",
-            vm.host_frida_port, config.frida_guest_port
-        ),
+        netdev,
         "-device".into(),
         "virtio-net-pci,netdev=argusnet".into(),
         "-object".into(),
         format!(
-            "filter-dump,id=argusdump,netdev=argusnet,file={}",
-            paths.pcap.display()
+            "filter-dump,id=argusdump,netdev=argusnet,file={},maxlen={}",
+            paths.pcap.display(),
+            config.capture_snaplen
         ),
         "-chardev".into(),
         format!(
@@ -712,17 +818,19 @@ mod tests {
             run_key: "run-key".into(),
             run_dir: PathBuf::from("/var/lib/argus/runs/run-key"),
             host_frida_port: 41000,
+            network_mode: "isolated".into(),
         };
         let config = QemuConfig::default();
         let profile = config
             .profile(DEFAULT_PROFILE_LINUX)
             .expect("linux profile");
-        let args = build_qemu_args(&config, profile, &vm, &[]);
+        let args = build_qemu_args(&config, profile, &vm, &[], None);
         let joined = args.join(" ");
         assert!(joined.contains("q35,accel=kvm"));
         assert!(joined.contains("restrict=on"));
         assert!(joined.contains("hostfwd=tcp:127.0.0.1:41000-:27042"));
         assert!(joined.contains("filter-dump"));
+        assert!(joined.contains("maxlen=256"));
         assert!(joined.contains("org.qemu.guest_agent.0"));
         assert!(joined.contains("unix:/var/lib/argus/runs/run-key/qmp.sock"));
         assert!(joined.contains("file=/var/lib/argus/runs/run-key/overlay.qcow2"));
@@ -730,6 +838,53 @@ mod tests {
         assert!(!joined.contains("sudo"));
         assert!(!joined.contains("mode=nat"));
         assert!(!joined.contains("network=default"));
+    }
+
+    #[test]
+    fn simulated_args_add_only_loopback_guestfwd_rules() {
+        let vm = VmHandle {
+            analysis_id: AnalysisId::generate(),
+            profile: DEFAULT_PROFILE_LINUX.into(),
+            run_key: "simulated".into(),
+            run_dir: PathBuf::from("/var/lib/argus/runs/simulated"),
+            host_frida_port: 41000,
+            network_mode: "simulated".into(),
+        };
+        let config = QemuConfig::default();
+        let profile = config
+            .profile(DEFAULT_PROFILE_LINUX)
+            .expect("linux profile");
+        let args = build_qemu_args(
+            &config,
+            profile,
+            &vm,
+            &[],
+            Some(SimulatorPorts {
+                http: 18080,
+                tls: 18443,
+            }),
+        );
+        let joined = args.join(" ");
+        assert!(joined.contains("restrict=on"));
+        assert!(joined.contains("guestfwd=tcp:10.0.2.100:80-tcp:127.0.0.1:18080"));
+        assert!(joined.contains("guestfwd=tcp:10.0.2.100:443-tcp:127.0.0.1:18443"));
+        assert!(!joined.contains("mode=nat"));
+        assert!(!joined.contains("network=default"));
+    }
+
+    #[tokio::test]
+    async fn capture_monitor_marks_truncated_at_byte_cap() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pcap = dir.path().join("traffic.pcap");
+        fs::write(&pcap, vec![0_u8; 128]).expect("write pcap");
+        let flag = Arc::new(AtomicBool::new(false));
+        let monitor =
+            spawn_capture_monitor(dir.path().join("missing-qmp.sock"), pcap, 64, flag.clone());
+        tokio::time::timeout(Duration::from_secs(5), monitor)
+            .await
+            .expect("monitor finished")
+            .expect("monitor task");
+        assert!(flag.load(Ordering::Relaxed));
     }
 
     #[test]

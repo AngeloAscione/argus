@@ -4,7 +4,8 @@
 # 1. verifies operator artifacts, configs and base image against versions.lock.json
 # 2. stages a cloud-init NoCloud seed ISO (label cidata) with user-data,
 #    meta-data, network-config, provision.sh and payload/ (frida-server,
-#    argus-launcher, versions.lock.json, systemd unit, audit rules, sysctl)
+#    argus-launcher, argus-pause.so, versions.lock.json, systemd unit, audit
+#    rules, sysctl)
 # 3. copies the Debian 12 genericcloud qcow2 to the output image and boots it
 #    with KVM/q35/virtio-blk, QEMU user-mode networking WITHOUT restrict=on
 #    (the build guest needs Internet for apt-get) and the seed ISO as a second
@@ -26,8 +27,9 @@ usage() {
 Usage: build.sh --artifacts-dir DIR --base-image PATH [options]
 
 Options:
-  --artifacts-dir DIR     Operator staging dir with frida-server, argus-launcher
-                          and the filled versions.lock.json (required).
+  --artifacts-dir DIR     Operator staging dir with frida-server, argus-launcher,
+                          argus-pause.so and the filled versions.lock.json
+                          (required).
   --base-image PATH       Debian 12 genericcloud amd64 qcow2 supplied by the
                           operator (required; hashed/verified against the lock).
   --lock PATH             Filled versions.lock.json
@@ -188,14 +190,16 @@ cp -- "$LINUX_DIR/cloud-init/network-config" "$SEED_DIR/network-config"
 cp -- "$LINUX_DIR/cloud-init/provision.sh" "$SEED_DIR/provision.sh"
 cp -- "$ARTIFACTS_DIR/frida-server" "$SEED_DIR/payload/frida-server"
 cp -- "$ARTIFACTS_DIR/argus-launcher" "$SEED_DIR/payload/argus-launcher"
+cp -- "$ARTIFACTS_DIR/argus-pause.so" "$SEED_DIR/payload/argus-pause.so"
 cp -- "$LOCK" "$SEED_DIR/payload/versions.lock.json"
 cp -- "$LINUX_DIR/systemd/argus-frida.service" "$SEED_DIR/payload/argus-frida.service"
 cp -- "$LINUX_DIR/audit/argus.rules" "$SEED_DIR/payload/argus.rules"
 cp -- "$LINUX_DIR/sysctl/99-argus.conf" "$SEED_DIR/payload/99-argus.conf"
 chmod 0755 "$SEED_DIR/provision.sh" "$SEED_DIR/payload/frida-server" "$SEED_DIR/payload/argus-launcher"
 chmod 0644 "$SEED_DIR/user-data" "$SEED_DIR/meta-data" "$SEED_DIR/network-config"
-chmod 0644 "$SEED_DIR/payload/versions.lock.json" "$SEED_DIR/payload/argus-frida.service" \
-  "$SEED_DIR/payload/argus.rules" "$SEED_DIR/payload/99-argus.conf"
+chmod 0644 "$SEED_DIR/payload/versions.lock.json" "$SEED_DIR/payload/argus-pause.so" \
+  "$SEED_DIR/payload/argus-frida.service" "$SEED_DIR/payload/argus.rules" \
+  "$SEED_DIR/payload/99-argus.conf"
 
 case "$ISO_TOOL" in
   xorriso)

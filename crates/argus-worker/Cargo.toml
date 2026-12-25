@@ -15,6 +15,7 @@ argus-analysis = { version = "0.1.0", path = "../argus-analysis" }
 argus-collectors = { version = "0.1.0", path = "../argus-collectors" }
 argus-config = { version = "0.1.0", path = "../argus-config" }
 argus-domain = { version = "0.1.0", path = "../argus-domain" }
+argus-frida = { version = "0.1.0", path = "../argus-frida" }
 argus-hypervisor = { version = "0.1.0", path = "../argus-hypervisor" }
 argus-orchestrator = { version = "0.1.0", path = "../argus-orchestrator" }
 argus-report = { version = "0.1.0", path = "../argus-report" }

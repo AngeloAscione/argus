@@ -417,6 +417,7 @@ mod tests {
                 confidence: 100,
             }],
             api_call_count: 0,
+            network: Default::default(),
             truncated: false,
         };
         let report = build_report(ReportInput {

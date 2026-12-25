@@ -28,6 +28,12 @@
       "file": "argus-launcher",
       "sha256": null,
       "source": "built from guest/linux/argus-launcher for x86_64-unknown-linux-musl (static)"
+    },
+    "argus_pause": {
+      "version": "0.1.0",
+      "file": "argus-pause.so",
+      "sha256": null,
+      "source": "built from guest/linux/argus-pause for x86_64-unknown-linux-gnu (LD_PRELOAD pause shim)"
     }
   },
   "configs": {

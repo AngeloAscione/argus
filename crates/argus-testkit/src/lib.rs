@@ -440,6 +440,7 @@ impl Hypervisor for FakeHypervisor {
                 .join("argus-fake")
                 .join(analysis.id.to_string()),
             host_frida_port: 0,
+            network_mode: analysis.network_mode.clone(),
         })
     }
 

@@ -18,6 +18,7 @@
 #   frida-server        Frida 17.32.3 linux-x86_64 (frida-server-17.32.3-linux-x86_64)
 #   argus-launcher      static x86_64-unknown-linux-musl binary built from
 #                       guest/linux/argus-launcher
+#   argus-pause.so      LD_PRELOAD pause shim built from guest/linux/argus-pause
 #   versions.lock.json  filled lock (produced by --fill)
 #
 # Nothing is downloaded. Verify upstream-published hashes before pinning.
@@ -110,7 +111,7 @@ validate_lock_shape() {
   jq -e '.schema_version == "1.0"' "$lock" >/dev/null || die "lock schema_version must be 1.0"
   jq -e '.base_image and .qemu and .artifacts and .configs' "$lock" >/dev/null \
     || die "lock missing base_image/qemu/artifacts/configs sections"
-  for key in frida_server argus_launcher; do
+  for key in frida_server argus_launcher argus_pause; do
     jq -e --arg k "$key" '.artifacts[$k].file and (.artifacts[$k].file | type == "string")' "$lock" >/dev/null \
       || die "lock missing artifacts.$key.file"
   done
@@ -165,7 +166,7 @@ if [[ "$MODE" == "fill" ]]; then
   }
 
   # Artifacts.
-  for key in frida_server argus_launcher; do
+  for key in frida_server argus_launcher argus_pause; do
     file="$(jq -r ".artifacts.$key.file // empty" "$work")"
     [[ -n "$file" ]] || die "lock missing artifacts.$key.file"
     path="$ARTIFACTS_DIR/$file"
@@ -227,7 +228,7 @@ validate_lock_shape "$LOCK_OUT"
 
 is_sha256_hex "$(jq -r '.base_image.sha256 // empty' "$LOCK_OUT")" \
   || die "lock field .base_image.sha256 must be a 64-char lowercase sha256 (got '$(jq -r '.base_image.sha256 // empty' "$LOCK_OUT")')"
-for key in frida_server argus_launcher; do
+for key in frida_server argus_launcher argus_pause; do
   value="$(jq -r --arg k "$key" '.artifacts[$k].sha256 // empty' "$LOCK_OUT")"
   is_sha256_hex "$value" || die "lock field .artifacts.$key.sha256 must be a 64-char lowercase sha256 (got '$value')"
 done
@@ -261,7 +262,7 @@ check_hash() {
   info "$label ok ($actual)"
 }
 
-for key in frida_server argus_launcher; do
+for key in frida_server argus_launcher argus_pause; do
   file="$(jq -r --arg k "$key" '.artifacts[$k].file // empty' "$LOCK_OUT")"
   [[ -n "$file" ]] || die "lock missing artifacts.$key.file"
   expected="$(jq -r --arg k "$key" '.artifacts[$k].sha256' "$LOCK_OUT")"
