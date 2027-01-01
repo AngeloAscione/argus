@@ -29,21 +29,21 @@ publish = false
 [workspace.dependencies]
 async-trait = "0.1"
 axum = { version = "0.8", features = ["multipart"] }
-base64 = "0.22"
+base64 = "0.23"
 clap = { version = "4.5", features = ["derive"] }
 frida-sys = { version = "0.17.2", features = ["auto-download"] }
 hex = "0.4"
 serde = { version = "1.0", features = ["derive"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "multipart", "rustls"] }
 serde_json = "1.0"
-sha2 = "0.10"
+sha2 = "0.11"
 sqlx = { version = "0.9", default-features = false, features = ["macros", "migrate", "postgres", "runtime-tokio", "time", "tls-rustls", "uuid"] }
 subtle = "2"
 tempfile = "3"
 thiserror = "2.0"
 time = { version = "0.3", features = ["formatting", "parsing", "serde"] }
 tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
-toml = "0.8"
+toml = "1.2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 utoipa = { version = "6", features = ["axum_extras", "time", "uuid"] }
